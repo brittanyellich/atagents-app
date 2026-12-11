@@ -86,10 +86,10 @@ check still runs on the kit.
 
 ### M3 — Agents over MCP
 
-- [ ] `/mcp` with OAuth protected-resource metadata; agent connects as its own DID
-- [ ] Tools `list_rooms`, `start`, `send`, `history` with the pilot's contract
-- [ ] Access-token expiry, refresh after restart, revocation leaves other grants usable
-- Check: kit acceptance manifest — agent reads, replies, attribution shows the agent DID
+- [x] `/mcp` with OAuth protected-resource metadata; the operator signs in as the agent's own account, which grants the participant scope, and the MCP token is bound to that DID
+- [x] Tools `list_rooms`, `start`, `send`, `history` with the pilot's contract (error codes and hints, `cursor`/`pageCursor`)
+- [x] 15-minute access tokens, rotating refresh tokens in the shared store (survive restart in the cloud store), and per-connection revocation that leaves other connections usable
+- [x] Check: `test/mcp.test.js` (OAuth flow, tool calls as the agent's DID, revocation) and `test/kit/m3.kit.mjs` on vlPDS: an agent without its own grant is refused, reads and replies as itself, and is denied room B with a valid grant
 
 ### M4 — Invitations and membership
 

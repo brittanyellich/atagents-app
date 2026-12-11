@@ -1,4 +1,5 @@
 import express from "express";
+import { installMcp } from "./mcp.js";
 import { RoomError } from "./rooms.js";
 import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
 import { expiringStore, nonce } from "./store.js";
@@ -50,6 +51,10 @@ export function createApp({
 
   app.disable("x-powered-by");
   app.set("trust proxy", secure);
+
+  // MCP clients aren't browsers: their OAuth and /mcp routes come before the
+  // browser Origin check and do their own (tokens, PKCE, a connect cookie).
+  const mcp = rooms && installMcp(app, { origin, atproto, rooms, store });
 
   // Reject cross-site form posts; the session cookie is SameSite=Lax as well.
   app.use((req, res, next) => {
@@ -125,10 +130,16 @@ export function createApp({
     res.append("Set-Cookie", cookie("oauth", "", 0));
     try {
       const params = new URLSearchParams(req.originalUrl.split("?")[1] ?? "");
+      let mcpState;
       const result = await atproto.callback(params, async (appState) => {
+        if (mcp && (await mcp.accepts(req, appState))) {
+          mcpState = appState;
+          return true;
+        }
         const saved = await pending.take(appState);
         return Boolean(binding) && saved?.binding === binding;
       });
+      if (mcpState) return await mcp.finish(req, res, result, mcpState);
       if (result.purpose === "signin") {
         const sid = nonce();
         await sessions.set(sid, { did: result.did });
