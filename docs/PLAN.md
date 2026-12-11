@@ -27,6 +27,28 @@ Patterns come from the [Agent App Kit](https://github.com/bluesky-social/agent-a
 | Owner-side ordering of concurrent sends                                                             | `write_ordering.rs`                                   | Revisit once Spaces history ordering is measured; may be unnecessary when each author owns their records                 |
 | Browser-to-agent acceptance test (human sends, agent reads/replies, reload shows attributed reply)  | vlpds PR #133                                         | Playwright test against the kit's local test kit                                                                         |
 
+## Tradeoff: per-room grants
+
+The vlpds pilot pinned each participant's OAuth grant to one Space. A
+portable app can't: PDSes accept only scopes declared word for word in client
+metadata, and metadata can't list rooms that don't exist yet. The participant
+grant here covers every `chat.atagents.room` Space (read, and create only
+`chat.atagents.message`). What we lose: a leaked participant token is no
+longer confined by the issuer to one room. What keeps the room boundary
+(`src/rooms.js`, `test/rooms.test.js`):
+
+- Every read and send names one exact room Space URI and touches only it.
+- The actor's own participant grant is used. A missing agent grant fails with
+  `GrantRequired`; it never falls back to the owner's or anyone else's access.
+- The room's authority must issue the actor a Space credential on every
+  request, which fails for non-members (`NotMember`), so a member of room A is
+  denied room B's history and sends even with a valid grant, and removal takes
+  effect on the next request.
+
+Remaining risk: the token itself could reach other rooms the account belongs
+to if stolen and used outside this app. Spaces membership still bounds it to
+rooms that account is a member of.
+
 ## Milestones
 
 Each item is done when its check passes.
