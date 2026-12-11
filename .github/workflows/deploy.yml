@@ -1,0 +1,119 @@
+name: Deploy
+
+# Manual only. Staging is the workers.dev Worker atagents-chat-staging;
+# production (atagents.chat) is added at cutover.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to deploy
+        type: choice
+        options: [staging]
+        default: staging
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: atagents-deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Tests and formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: "24.16.0"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+
+  deploy:
+    name: Deploy to Cloudflare (${{ inputs.environment }})
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER: npm exec --yes --package=wrangler@4.171.0 -- wrangler
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: "24.16.0"
+      - name: Read the target origin from wrangler.jsonc
+        run: |
+          origin="$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const text = readFileSync("wrangler.jsonc", "utf8")
+              .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*/g, (m, s) => s ?? "")
+              .replace(/,(\s*[}\]])/g, "$1");
+            const config = JSON.parse(text);
+            const origin = config.env[process.env.TARGET].vars.APP_ORIGIN;
+            if (!origin.startsWith("https://") || new URL(origin).origin !== origin)
+              throw new Error("APP_ORIGIN must be an HTTPS origin without a trailing slash.");
+            console.log(origin);
+          ')"
+          echo "APP_ORIGIN=$origin" >> "$GITHUB_ENV"
+      - name: Check credentials and the signing key
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::error::Set the CLOUDFLARE_API_TOKEN secret and CLOUDFLARE_ACCOUNT_ID variable."
+            exit 1
+          fi
+          # The secret list is empty before the first deploy; the container
+          # refuses to start without the key, so fail early instead.
+          if ! $WRANGLER secret list --env "$TARGET" --format json 2>/dev/null |
+              grep -q '"ATPROTO_SIGNING_JWK"'; then
+            echo "::error::Set ATPROTO_SIGNING_JWK on the $TARGET Worker first (docs/DEPLOY.md)."
+            exit 1
+          fi
+      - name: Deploy the Worker and container
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: $WRANGLER deploy --env "$TARGET"
+      - name: Check the site, OAuth client and MCP discovery
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 10 --max-time 40 "$APP_ORIGIN/health"
+          curl --fail --silent --show-error --max-time 40 "$APP_ORIGIN/" --output /dev/null
+          curl --fail --silent --show-error --max-time 40 "$APP_ORIGIN/oauth-client-metadata.json" |
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import assert from "node:assert/strict";
+              const metadata = JSON.parse(readFileSync(0, "utf8"));
+              assert.equal(metadata.client_id, process.env.APP_ORIGIN + "/oauth-client-metadata.json");
+              assert.equal(metadata.token_endpoint_auth_method, "private_key_jwt");
+            '
+          curl --fail --silent --show-error --max-time 40 "$APP_ORIGIN/oauth/jwks.json" |
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import assert from "node:assert/strict";
+              const { keys } = JSON.parse(readFileSync(0, "utf8"));
+              assert.equal(keys.length, 1);
+              assert.equal(keys[0].d, undefined, "private key material must never be served");
+            '
+          curl --fail --silent --show-error --max-time 40 "$APP_ORIGIN/.well-known/oauth-protected-resource/mcp" |
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import assert from "node:assert/strict";
+              const metadata = JSON.parse(readFileSync(0, "utf8"));
+              assert.equal(metadata.resource, process.env.APP_ORIGIN + "/mcp");
+              assert.ok(metadata.scopes_supported.includes("chat"));
+            '
