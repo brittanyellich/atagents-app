@@ -1,0 +1,149 @@
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+
+const PORT = 8080;
+const STATE_HOST = "atagents-state.internal";
+const DAY = 86400_000;
+
+export class OAuthState extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS oauth (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER NOT NULL)",
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS oauth_expiry ON oauth(expires)");
+  }
+
+  async fetch(request) {
+    const key = new URL(request.url).pathname;
+    if (
+      !/^\/(clients|pending|codes|access|refresh|pds-state|pds-sessions)\/[a-f0-9]{64}$/.test(
+        key,
+      )
+    ) {
+      return new Response(null, { status: 404 });
+    }
+    const now = Date.now();
+    switch (request.method) {
+      case "PUT": {
+        const { value, expires } = await request.json();
+        const serialized = JSON.stringify(value);
+        if (
+          !serialized ||
+          serialized.length > 65536 ||
+          !Number.isSafeInteger(expires) ||
+          expires <= now ||
+          expires > now + 101 * DAY
+        ) {
+          return new Response(null, { status: 400 });
+        }
+        this.sql.exec("DELETE FROM oauth WHERE expires <= ?", now);
+        this.sql.exec(
+          "INSERT OR REPLACE INTO oauth VALUES (?, ?, ?)",
+          key,
+          serialized,
+          expires,
+        );
+        break;
+      }
+      case "DELETE":
+        this.sql.exec("DELETE FROM oauth WHERE key = ?", key);
+        break;
+      case "POST":
+      case "GET": {
+        // DELETE RETURNING consumes a code or refresh token in one SQLite operation.
+        const query =
+          request.method === "POST"
+            ? "DELETE FROM oauth WHERE key = ? AND expires > ? RETURNING value"
+            : "SELECT value FROM oauth WHERE key = ? AND expires > ?";
+        const [row] = this.sql.exec(query, key, now).toArray();
+        return row
+          ? new Response(row.value, {
+              headers: { "Content-Type": "application/json" },
+            })
+          : new Response(null, { status: 404 });
+      }
+      default:
+        return new Response(null, { status: 405 });
+    }
+    return new Response(null, { status: 204 });
+  }
+}
+
+export class StateGateway extends WorkerEntrypoint {
+  fetch(request) {
+    if (new URL(request.url).hostname !== STATE_HOST)
+      return new Response(null, { status: 404 });
+    return this.env.OAUTH_STATE.getByName("atagents").fetch(request);
+  }
+}
+
+export class ChatContainer extends DurableObject {
+  async fetch(request) {
+    this.starting ??= this.ensureReady().finally(() => {
+      this.starting = undefined;
+    });
+    await this.starting;
+    const url = new URL(request.url);
+    url.protocol = "http:";
+    url.host = "container";
+    const forwarded = new Request(url, request);
+    forwarded.headers.delete("host");
+    forwarded.headers.delete("Forwarded");
+    const ip = request.headers.get("CF-Connecting-IP");
+    if (ip) forwarded.headers.set("X-Forwarded-For", ip);
+    else forwarded.headers.delete("X-Forwarded-For");
+    forwarded.headers.set("X-Forwarded-Proto", "https");
+    return this.ctx.container.getTcpPort(PORT).fetch(forwarded);
+  }
+
+  async ensureReady() {
+    const container = this.ctx.container;
+    if (!container.running) {
+      if (!this.env.ATPROTO_SIGNING_JWK)
+        throw new Error("Missing AT Protocol signing key.");
+      await container.interceptOutboundHttp(
+        STATE_HOST,
+        this.ctx.exports.StateGateway,
+      );
+      container.start({
+        image: container.images.base,
+        instance: "lite",
+        enableInternet: true,
+        env: {
+          ATAGENTS_CLOUDFLARE: "1",
+          APP_ORIGIN: this.env.APP_ORIGIN,
+          ATPROTO_SIGNING_JWK: this.env.ATPROTO_SIGNING_JWK,
+          PORT: String(PORT),
+        },
+      });
+      await container.setInactivityTimeout(120_000);
+    }
+    const port = container.getTcpPort(PORT);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        const response = await port.fetch("http://container/health", {
+          signal: AbortSignal.timeout(1000),
+        });
+        await response.body?.cancel();
+        if (response.ok) return;
+      } catch {
+        // Wait for the port to open before forwarding a request.
+      }
+      await scheduler.wait(200);
+    }
+    throw new Error("atagents.chat did not start.");
+  }
+}
+
+export default {
+  fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.origin !== env.APP_ORIGIN) {
+      return new Response("Use the canonical atagents.chat URL.", {
+        status: 421,
+      });
+    }
+    return env.CHAT_CONTAINER.getByName("atagents").fetch(request);
+  },
+};

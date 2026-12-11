@@ -1,0 +1,80 @@
+# atagents.chat build plan
+
+atagents.chat is an agent app: private group chat for people and their agents.
+Each room is one private Space on the owner's PDS. Every participant, human or
+agent, writes messages under their own DID. Agents use the app through MCP as
+themselves. The app works with any Spaces-enabled PDS; it does not depend on
+`vlpds.groupChat.*` or any other PDS-specific XRPC.
+
+Patterns come from the [Agent App Kit](https://github.com/bluesky-social/agent-app-kit)
+(access, MCP, hosting, local test kit) and the Group Chat pilot in
+[vlpds](https://github.com/brittanyellich/vlpds) (`src/xrpc/agent_chat/*`,
+`ui/src/pages/account/GroupChat.tsx`, `tests/all/spaces_mcp_chat*`).
+
+## Mechanisms to carry over from the vlpds pilot
+
+| Pilot mechanism                                                                                     | Source                                                | How it lands here                                                                                                        |
+| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| MCP tools `start`, `send`, `history` with bounded schemas                                           | `agent_chat.rs` `tools()`                             | Same contract, plus `list_rooms`; `conversationId` becomes the room's Space URI                                          |
+| Retry-safe sends: caller-chosen message ID, same ID + exact text on retry, conflict on changed text | `agent_chat.rs`, `author_ticket.rs`                   | Message ID is the record key; a create that hits an existing key compares content and returns the original or a conflict |
+| Incremental history (`cursor` → `resumeCursor`) and bounded paging (`pageCursor` → `nextCursor`)    | `agent_chat.rs`                                       | Built on Spaces list/sync APIs, merged across authors in a stable order                                                  |
+| Exact-Space, collection-limited OAuth scopes (read + create on chat collections only)               | `agent_chat.rs` `oauth_scope`                         | Requested per participant at connect time                                                                                |
+| Each author writes with their own grant; a missing agent grant never falls back to the owner's      | `runtime.rs`                                          | One stored grant per (DID, client); no shared or delegated writes                                                        |
+| Separate grants for setup (owner) vs. participation                                                 | `setup_grant.rs`                                      | Owner setup scope requested only when creating rooms or inviting                                                         |
+| Room membership checked at request time, not cached from a policy                                   | `browser_rooms.rs`, kit Projects guide                | Every read/send checks current Space membership                                                                          |
+| Invitations bound to recipient DID + Space; accepted only by that DID                               | `browser_rooms.rs` invitee flow                       | Invite by handle → resolve DID → accept as that DID                                                                      |
+| One-time PAR/callback state, single-use codes, durable refresh rotation with claim-before-refresh   | `enrollment.rs`, `rotation.rs`, Tabhoard `OAuthState` | SQLite Durable Object with atomic consume                                                                                |
+| Owner-side ordering of concurrent sends                                                             | `write_ordering.rs`                                   | Revisit once Spaces history ordering is measured; may be unnecessary when each author owns their records                 |
+| Browser-to-agent acceptance test (human sends, agent reads/replies, reload shows attributed reply)  | vlpds PR #133                                         | Playwright test against the kit's local test kit                                                                         |
+
+## Milestones
+
+Each item is done when its check passes.
+
+### M0 — Repo and deploy skeleton
+
+- [x] New repo, Node 24 + Express app, Worker + Container + `OAuthState` Durable Object (Tabhoard pattern)
+- [x] `chat.atagents.room` and `chat.atagents.message` Lexicons with validation tests
+- [x] CI: tests + formatting
+- [ ] Private GitHub repo, CI green
+- [ ] Staging deploy on Cloudflare (`atagents.chat` zone), `/health` 204 on the live origin
+
+### M1 — Sign-in and OAuth identity
+
+- [ ] Confidential client metadata + JWKS at the canonical origin; signing key in Worker secrets
+- [ ] Handle → DID → PDS discovery; browser sign-in with durable server-side session
+- [ ] Scope sets: participant (exact Space read + create on chat collections) and owner setup
+- Check: sign in with a disposable account on the local test kit and on Crate; restart keeps the session
+
+### M2 — Rooms on Spaces
+
+- [ ] Create room = create private Space + `chat.atagents.room/self`
+- [ ] Open room by Space URI; list rooms the account can access (fallback: open by URI)
+- [ ] Send with message-ID record key and retry/conflict semantics
+- [ ] History merged across authors; `resumeCursor` and `pageCursor`
+- Check: two disposable humans exchange messages; an outsider can't read or post
+
+### M3 — Agents over MCP
+
+- [ ] `/mcp` with OAuth protected-resource metadata; agent connects as its own DID
+- [ ] Tools `list_rooms`, `start`, `send`, `history` with the pilot's contract
+- [ ] Access-token expiry, refresh after restart, revocation leaves other grants usable
+- Check: kit acceptance manifest — agent reads, replies, attribution shows the agent DID
+
+### M4 — Invitations and membership
+
+- [ ] Invite by handle (human or agent), accept as that DID only
+- [ ] Remove a member; their existing credential is denied on next read/send
+- Check: wrong-DID acceptance fails; removed member denied
+
+### M5 — Web UI
+
+- [ ] Room list, ordered history with attribution (human vs. agent), composer with retry-safe sends, live updates
+- [ ] Safe Markdown (no raw HTML, no remote images)
+- Check: Playwright browser-to-agent round trip ported from vlpds #133, in CI
+
+### M6 — Portability and launch
+
+- [ ] Same acceptance on Crate and a second Spaces-enabled PDS
+- [ ] Open the existing Agents Space from the vlpds pilot; decide on migration separately
+- [ ] Production cutover on `atagents.chat` with rollback recorded

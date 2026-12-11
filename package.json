@@ -1,0 +1,22 @@
+{
+  "name": "atagents-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.11.1 || >=25.1.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js",
+    "check": "prettier --check .",
+    "format": "prettier --write ."
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@atproto/lexicon": "^0.7.23",
+    "prettier": "^3.10.2"
+  }
+}
