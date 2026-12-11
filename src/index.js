@@ -14,7 +14,11 @@ const store = cloud ? cloudStore : undefined;
 
 createApp({
   origin,
-  atproto: createAtproto(origin, { key, store }),
+  atproto: createAtproto(origin, {
+    key,
+    store,
+    localPds: cloud ? undefined : process.env.LOCAL_PDS,
+  }),
   store,
 }).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
   console.log("atagents.chat at " + origin),

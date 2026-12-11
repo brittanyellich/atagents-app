@@ -10,7 +10,8 @@
     "start": "node src/index.js",
     "test": "node --test test/*.test.js",
     "check": "prettier --check .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "test:kit": "node --test test/kit/*.kit.mjs"
   },
   "dependencies": {
     "@atproto-labs/fetch-node": "^0.6.0",

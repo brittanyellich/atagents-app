@@ -17,6 +17,17 @@ npm run check
 npm start   # http://127.0.0.1:3000
 ```
 
+## Local acceptance (agent-app-kit)
+
+Runs real OAuth consent against the kit's disposable vlPDS, scripted with a
+leased account. Build the kit once (see its `local-test-kit/README.md`), then:
+
+```sh
+node ../agent-app-kit/local-test-kit/kit.mjs start atagents   # prints descriptor
+node ../agent-app-kit/local-test-kit/kit.mjs lease atagents m1 # prints credentials
+KIT_DESCRIPTOR=<descriptor> KIT_CREDENTIALS=<credentials> npm run test:kit
+```
+
 ## Records
 
 - `chat.atagents.room` (`self`) — room name and description inside the room's Space

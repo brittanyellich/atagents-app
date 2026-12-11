@@ -68,7 +68,7 @@ Each item is done when its check passes.
 - [x] Browser sign-in (identity-only `atproto` scope), browser-bound single-use state, 30-day server-side session, sign-out
 - [x] Separate grants per purpose: owner setup (`authority=self`, room + message collections, `manage=create/update`) and participant (read rooms, create messages only); each stored under its own key so one never replaces another; a grant approved by a different account than the signed-in one is refused
 - [x] All three scope sets accepted by Crate's PAR endpoint
-- [ ] Check: complete consent with a disposable account on the local test kit and on Crate; restart keeps the session (needs a human at the consent screen, or the kit's scripted consent)
+- [x] Check: scripted consent on the agent-app-kit's local vlPDS (`npm run test:kit`) for owner and member accounts: sign-in, owner setup grant, participant grant, and a restarted app instance keeps the browser session and both grants. Found and fixed: vlPDS grants `authority=self` back as the account DID with reordered values, so granted scopes are compared in canonical form
 
 ### M2 — Rooms on Spaces
 

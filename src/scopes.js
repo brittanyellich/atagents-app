@@ -53,7 +53,33 @@ export const CLIENT_SCOPE = [
   ...PARTICIPANT_SPACE,
 ].join(" ");
 
-export function missingScopes(granted, required) {
-  const have = new Set(String(granted ?? "").split(/\s+/));
-  return required.split(" ").filter((scope) => !have.has(scope));
+// Issuers normalize what they grant: vlPDS returns `authority=self` as the
+// account's DID and reorders parameter values. Compare canonical forms.
+function canonical(scope, did) {
+  const [resource, query] = scope.split("?");
+  if (query === undefined) return scope;
+  const params = new Map();
+  for (const [key, raw] of new URLSearchParams(query)) {
+    const value = key === "authority" && raw === "self" && did ? did : raw;
+    params.set(key, [...(params.get(key) ?? []), value]);
+  }
+  return (
+    resource +
+    "?" +
+    [...params.keys()]
+      .sort()
+      .map((key) => key + "=" + params.get(key).sort().join(","))
+      .join("&")
+  );
+}
+
+export function missingScopes(granted, required, did) {
+  const have = new Set(
+    String(granted ?? "")
+      .split(/\s+/)
+      .map((scope) => canonical(scope, did)),
+  );
+  return required
+    .split(" ")
+    .filter((scope) => !have.has(canonical(scope, did)));
 }

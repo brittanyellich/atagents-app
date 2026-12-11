@@ -136,7 +136,8 @@ export function createApp({
         return res.status(403).json({ error: "AccountMismatch" });
       }
       res.redirect(303, "/");
-    } catch {
+    } catch (error) {
+      if (process.env.DEBUG_OAUTH) console.error(error);
       res.status(400).json({ error: "AuthorizationFailed" });
     }
   });

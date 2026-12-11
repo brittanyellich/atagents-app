@@ -39,6 +39,19 @@ test("missingScopes lists what the issuer did not grant", () => {
   assert.equal(missingScopes(undefined, "atproto").length, 1);
 });
 
+test("missingScopes accepts the issuer's normalized owner grant", () => {
+  const did = "did:plc:owner";
+  const granted =
+    "atproto space:chat.atagents.room?authority=did:plc:owner&collection=chat.atagents.message&collection=chat.atagents.room&action=read&action=create&action=update&manage=create&manage=update";
+  assert.deepEqual(missingScopes(granted, OWNER_SETUP, did), []);
+  assert.equal(missingScopes(granted, OWNER_SETUP, "did:plc:other").length, 1);
+  assert.equal(
+    missingScopes(granted.replace("&manage=update", ""), OWNER_SETUP, did)
+      .length,
+    1,
+  );
+});
+
 function resolver({ handles = {}, docs = {} }) {
   return {
     handle: { resolve: async (h) => handles[h] },

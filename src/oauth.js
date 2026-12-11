@@ -37,10 +37,30 @@ export function clientMetadata(origin, { confidential }) {
   };
 }
 
+// For local tests only: resolve identities through one PDS's
+// com.atproto.identity.resolveIdentity, since a disposable PDS has no public
+// PLC or DNS entry, and allow its loopback HTTP issuer.
+export function localIdentity(pds) {
+  return {
+    async resolve(identifier) {
+      const url = new URL("/xrpc/com.atproto.identity.resolveIdentity", pds);
+      url.searchParams.set("identifier", identifier);
+      const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!response.ok) throw new Error("Identity not found.");
+      const { did, didDoc } = await response.json();
+      const handle = didDoc?.alsoKnownAs
+        ?.find((aka) => aka.startsWith("at://"))
+        ?.slice(5);
+      return { did, didDoc, handle: handle ?? "handle.invalid" };
+    },
+  };
+}
+
 export function createAtproto(
   origin,
-  { key, store = (_name, ttl) => expiringStore(ttl) } = {},
+  { key, store = (_name, ttl) => expiringStore(ttl), localPds } = {},
 ) {
+  const local = localPds && localIdentity(localPds);
   const state = store("pds-state", 10 * 60_000);
   const sessions = store("pds-sessions", 100 * 86400_000);
   const locks = new Map();
@@ -58,7 +78,8 @@ export function createAtproto(
         new NodeOAuthClient({
           clientMetadata: metadata,
           ...(key && { keyset: [key] }),
-          fetch: oauthFetch,
+          fetch: local ? fetch : oauthFetch,
+          ...(local && { allowHttp: true, identityResolver: local }),
           stateStore: state,
           sessionStore: {
             get: (did) => sessions.get(prefix + did),
@@ -87,7 +108,15 @@ export function createAtproto(
   return {
     clientMetadata: base.clientMetadata,
     jwks: key ? base.jwks : undefined,
-    resolve: createIdentity(new IdResolver({ fetch: oauthFetch })),
+    resolve: local
+      ? async (actor) => {
+          const { did, handle, didDoc } = await local.resolve(actor);
+          const pds = didDoc.service?.find((s) =>
+            s.id.endsWith("#atproto_pds"),
+          )?.serviceEndpoint;
+          return { did, handle, pds };
+        }
+      : createIdentity(new IdResolver({ fetch: oauthFetch })),
     authorize(actor, { purpose, scope, state: appState }) {
       if (!isValidDid(actor) && !isValidHandle(actor))
         throw new Error("Enter an AT Protocol handle or DID.");
@@ -105,7 +134,7 @@ export function createAtproto(
         throw new Error("Sign-in expired. Start again.");
       const { session } = await client(requested.purpose).callback(params);
       const { scope } = await session.getTokenInfo();
-      const missing = missingScopes(scope, requested.scope);
+      const missing = missingScopes(scope, requested.scope, session.did);
       if (missing.length) throw new Error("Approve the requested access.");
       return { did: session.did, purpose: requested.purpose, scope };
     },
