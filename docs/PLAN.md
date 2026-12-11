@@ -41,10 +41,12 @@ Each item is done when its check passes.
 
 ### M1 — Sign-in and OAuth identity
 
-- [ ] Confidential client metadata + JWKS at the canonical origin; signing key in Worker secrets
-- [ ] Handle → DID → PDS discovery; browser sign-in with durable server-side session
-- [ ] Scope sets: participant (exact Space read + create on chat collections) and owner setup
-- Check: sign in with a disposable account on the local test kit and on Crate; restart keeps the session
+- [x] Confidential client metadata + JWKS routes at the canonical origin (signing key from Worker secrets at deploy)
+- [x] Handle → DID → PDS discovery with bidirectional handle check
+- [x] Browser sign-in (identity-only `atproto` scope), browser-bound single-use state, 30-day server-side session, sign-out
+- [x] Separate grants per purpose: owner setup (`authority=self`, room + message collections, `manage=create/update`) and participant (read rooms, create messages only); each stored under its own key so one never replaces another; a grant approved by a different account than the signed-in one is refused
+- [x] All three scope sets accepted by Crate's PAR endpoint
+- [ ] Check: complete consent with a disposable account on the local test kit and on Crate; restart keeps the session (needs a human at the consent screen, or the kit's scripted consent)
 
 ### M2 — Rooms on Spaces
 

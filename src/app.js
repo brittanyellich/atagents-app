@@ -1,4 +1,9 @@
 import express from "express";
+import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
+import { expiringStore, nonce } from "./store.js";
+
+const SESSION_TTL = 30 * 86400_000;
+const PENDING_TTL = 10 * 60_000;
 
 const landing = `<!doctype html>
 <html lang="en">
@@ -11,16 +16,140 @@ const landing = `<!doctype html>
     <main>
       <h1>atagents.chat</h1>
       <p>Private group chat for people and their agents, stored in Spaces on your own PDS.</p>
-      <p>Coming soon.</p>
+      <form method="post" action="/signin">
+        <label>Handle <input name="handle" autocomplete="username" required /></label>
+        <button>Sign in</button>
+      </form>
     </main>
   </body>
 </html>`;
 
-export function createApp() {
+function cookies(req) {
+  return Object.fromEntries(
+    (req.headers.cookie ?? "")
+      .split(";")
+      .map((part) => part.trim().split("="))
+      .filter(([name, value]) => name && value)
+      .map(([name, value]) => [name, decodeURIComponent(value)]),
+  );
+}
+
+export function createApp({
+  origin,
+  atproto,
+  store = (_name, ttl) => expiringStore(ttl),
+}) {
   const app = express();
+  const secure = origin.startsWith("https:");
+  const sessions = store("browser-sessions", SESSION_TTL);
+  const pending = store("browser-pending", PENDING_TTL);
+  const cookie = (name, value, maxAge) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
+
   app.disable("x-powered-by");
+  app.set("trust proxy", secure);
+
+  // Reject cross-site form posts; the session cookie is SameSite=Lax as well.
+  app.use((req, res, next) => {
+    if (req.method === "POST" && req.headers.origin !== origin)
+      return res.sendStatus(403);
+    next();
+  });
+
+  async function currentDid(req) {
+    const sid = cookies(req).sid;
+    return sid ? (await sessions.get(sid))?.did : undefined;
+  }
+
+  async function startAuthorization(res, actor, purpose, scope) {
+    const binding = nonce();
+    const appState = nonce();
+    await pending.set(appState, { binding });
+    const url = await atproto.authorize(actor, {
+      purpose,
+      scope,
+      state: appState,
+    });
+    res.append("Set-Cookie", cookie("oauth", binding, PENDING_TTL / 1000));
+    res.redirect(303, url.toString());
+  }
+
+  async function signedIn(req, res, next) {
+    req.did = await currentDid(req);
+    if (!req.did) return res.status(401).json({ error: "SignInRequired" });
+    next();
+  }
+
   app.get("/health", (_req, res) => res.sendStatus(204));
   app.get("/", (_req, res) => res.type("html").send(landing));
+  app.get("/oauth-client-metadata.json", (_req, res) =>
+    res.json(atproto.clientMetadata),
+  );
+  app.get("/oauth/jwks.json", (_req, res) =>
+    atproto.jwks ? res.json(atproto.jwks) : res.sendStatus(404),
+  );
+
+  app.get("/api/resolve", async (req, res) => {
+    const account = await atproto.resolve(req.query.actor).catch(() => null);
+    if (!account) return res.status(404).json({ error: "NotFound" });
+    res.json(account);
+  });
+
+  app.post(
+    "/signin",
+    express.urlencoded({ extended: false, limit: "4kb" }),
+    async (req, res) => {
+      const handle = String(req.body?.handle ?? "")
+        .trim()
+        .replace(/^@/, "");
+      try {
+        await startAuthorization(res, handle, "signin", SIGN_IN);
+      } catch {
+        res.status(400).json({ error: "InvalidHandle" });
+      }
+    },
+  );
+
+  app.post("/connect/owner", signedIn, async (req, res) => {
+    await startAuthorization(res, req.did, "owner", OWNER_SETUP);
+  });
+
+  app.post("/connect/chat", signedIn, async (req, res) => {
+    await startAuthorization(res, req.did, "participant", PARTICIPANT);
+  });
+
+  app.get("/oauth/callback", async (req, res) => {
+    const binding = cookies(req).oauth;
+    res.append("Set-Cookie", cookie("oauth", "", 0));
+    try {
+      const params = new URLSearchParams(req.originalUrl.split("?")[1] ?? "");
+      const result = await atproto.callback(params, async (appState) => {
+        const saved = await pending.take(appState);
+        return Boolean(binding) && saved?.binding === binding;
+      });
+      if (result.purpose === "signin") {
+        const sid = nonce();
+        await sessions.set(sid, { did: result.did });
+        res.append("Set-Cookie", cookie("sid", sid, SESSION_TTL / 1000));
+      } else if (result.did !== (await currentDid(req))) {
+        // A grant is only accepted for the account signed in to this browser.
+        return res.status(403).json({ error: "AccountMismatch" });
+      }
+      res.redirect(303, "/");
+    } catch {
+      res.status(400).json({ error: "AuthorizationFailed" });
+    }
+  });
+
+  app.get("/api/session", signedIn, (req, res) => res.json({ did: req.did }));
+
+  app.post("/signout", async (req, res) => {
+    const sid = cookies(req).sid;
+    if (sid) await sessions.del(sid);
+    res.append("Set-Cookie", cookie("sid", "", 0));
+    res.sendStatus(204);
+  });
+
   app.use((_req, res) => res.sendStatus(404));
   return app;
 }
