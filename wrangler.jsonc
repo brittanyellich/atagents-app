@@ -34,6 +34,8 @@
   "env": {
     "staging": {
       "workers_dev": true,
+      // Never inherit the atagents.chat custom domain from the top level.
+      "routes": [],
       "vars": {
         "APP_ORIGIN": "https://atagents-chat-staging.brittany-ellich.workers.dev",
       },
