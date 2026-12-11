@@ -73,8 +73,21 @@ const failed = (error) =>
 //    on every request, which fails for anyone not currently a member.
 // The OAuth participant grant itself covers every chat.atagents.room Space
 // (PDSes can't pin a grant to one key), so this check is the room boundary.
-export function createRooms({ grants, spaces, store }) {
+const INVITE_TTL = 14 * 86400_000;
+
+export function createRooms({ grants, spaces, store, resolve }) {
   const known = store("rooms-known", 365 * 86400_000);
+  const invites = store("invites", INVITE_TTL);
+  const inbox = store("invite-inbox", INVITE_TTL);
+
+  // Membership changes are made with the room authority's owner grant, and
+  // only by that authority.
+  async function owned(actor, roomUri) {
+    const room = parseRoom(roomUri);
+    if (room.authority !== actor)
+      throw new RoomError("NotOwner", "Only the room's owner can do that.");
+    return { room, session: await grant("owner", actor) };
+  }
 
   async function grant(purpose, actor) {
     let session;
@@ -149,6 +162,99 @@ export function createRooms({ grants, spaces, store }) {
   }
 
   return {
+    // An invitation names one DID. Only that account, signed in here (or an
+    // agent connected as it), can accept; the token alone is not enough.
+    async invite(actor, roomUri, invitee) {
+      const { room } = await owned(actor, roomUri);
+      const found = await resolve(invitee).catch(() => undefined);
+      if (!found?.did)
+        throw new RoomError("UnknownAccount", "No account with that handle.");
+      const id = randomBytes(16).toString("hex");
+      await invites.set(id, { room: room.uri, did: found.did, by: actor });
+      const mine = (await inbox.get(found.did)) ?? [];
+      await inbox.set(found.did, [...mine.filter((i) => i !== id), id]);
+      return {
+        invite: id,
+        room: room.uri,
+        did: found.did,
+        handle: found.handle,
+      };
+    },
+
+    async invitations(actor) {
+      const out = [];
+      for (const id of (await inbox.get(actor)) ?? []) {
+        const invite = await invites.get(id);
+        if (invite?.did === actor) out.push({ invite: id, room: invite.room });
+      }
+      return out;
+    },
+
+    async accept(actor, id) {
+      const invite = typeof id === "string" ? await invites.get(id) : undefined;
+      if (!invite)
+        throw new RoomError(
+          "InviteNotFound",
+          "That invitation expired or was used.",
+        );
+      if (invite.did !== actor)
+        throw new RoomError(
+          "WrongAccount",
+          "This invitation is for another account.",
+        );
+      if (!(await invites.take(id)))
+        throw new RoomError(
+          "InviteNotFound",
+          "That invitation expired or was used.",
+        );
+      let owner;
+      try {
+        owner = await grant("owner", invite.by);
+        await spaces.putMembers(owner, invite.room, [
+          { did: actor, read: true, write: true },
+        ]);
+      } catch (error) {
+        await invites.set(id, invite);
+        throw error instanceof RoomError ? error : failed(error);
+      }
+      await inbox.set(
+        actor,
+        ((await inbox.get(actor)) ?? []).filter((i) => i !== id),
+      );
+      await remember(actor, invite.room);
+      return { room: invite.room };
+    },
+
+    async members(actor, roomUri) {
+      const { room, session } = await owned(actor, roomUri);
+      const out = [];
+      let cursor;
+      try {
+        do {
+          const page = await spaces.listMembers(session, room.uri, cursor);
+          out.push(...page.members.map((m) => m.did));
+          cursor = page.members.length ? page.cursor : undefined;
+        } while (cursor);
+      } catch (error) {
+        throw failed(error);
+      }
+      return { room: room.uri, members: out };
+    },
+
+    // Takes effect on the member's next request: admit() asks the authority
+    // for a fresh credential every time, and it refuses non-members.
+    async remove(actor, roomUri, did) {
+      const { room, session } = await owned(actor, roomUri);
+      if (!isValidDid(String(did ?? "")))
+        throw new RoomError("UnknownAccount", "Remove members by DID.");
+      try {
+        await spaces.removeMembers(session, room.uri, [did]);
+      } catch (error) {
+        throw failed(error);
+      }
+      return { room: room.uri, removed: did };
+    },
+
     async create(actor, { name }) {
       if (typeof name !== "string" || !name.trim() || [...name].length > 100)
         throw new RoomError("InvalidName", "Room names are 1–100 characters.");

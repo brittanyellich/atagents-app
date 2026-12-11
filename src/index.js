@@ -24,7 +24,12 @@ const spaces = createSpaces({ resolve: atproto.resolve });
 createApp({
   origin,
   atproto,
-  rooms: createRooms({ grants: atproto, spaces, store }),
+  rooms: createRooms({
+    grants: atproto,
+    spaces,
+    store,
+    resolve: atproto.resolve,
+  }),
   store,
 }).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
   console.log("atagents.chat at " + origin),

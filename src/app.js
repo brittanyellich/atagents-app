@@ -170,6 +170,10 @@ export function createApp({
     InvalidMessageId: 400,
     InvalidText: 400,
     InvalidCursor: 400,
+    UnknownAccount: 400,
+    NotOwner: 403,
+    WrongAccount: 403,
+    InviteNotFound: 404,
     GrantRequired: 403,
     OwnerGrantRequired: 403,
     NotMember: 403,
@@ -225,6 +229,40 @@ export function createApp({
           messageId: req.body?.messageId,
           text: req.body?.text,
         }),
+      ),
+    );
+    app.post(
+      "/api/room/invites",
+      signedIn,
+      json,
+      roomRoute((req) =>
+        rooms.invite(req.did, text(req.body?.room), text(req.body?.invitee)),
+      ),
+    );
+    app.get(
+      "/api/invitations",
+      signedIn,
+      roomRoute(async (req) => ({
+        invitations: await rooms.invitations(req.did),
+      })),
+    );
+    app.post(
+      "/api/invitations/accept",
+      signedIn,
+      json,
+      roomRoute((req) => rooms.accept(req.did, text(req.body?.invite))),
+    );
+    app.get(
+      "/api/room/members",
+      signedIn,
+      roomRoute((req) => rooms.members(req.did, text(req.query.room))),
+    );
+    app.post(
+      "/api/room/members/remove",
+      signedIn,
+      json,
+      roomRoute((req) =>
+        rooms.remove(req.did, text(req.body?.room), text(req.body?.did)),
       ),
     );
   }

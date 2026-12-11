@@ -34,6 +34,14 @@ function setup({ agentGrant = true } = {}) {
       calls.push(["list", credential.did, credential.space]);
       return [];
     },
+    async putMembers(session, space, list) {
+      calls.push(["put", session.did, space, list.map((m) => m.did)]);
+      for (const m of list) members.get(space).add(m.did);
+    },
+    async removeMembers(session, space, dids) {
+      calls.push(["remove", session.did, space, dids]);
+      for (const did of dids) members.get(space).delete(did);
+    },
     async createRecord(session, space, collection, rkey) {
       calls.push(["create", session.did, space, rkey]);
       return { cid: "bafy" };
@@ -49,6 +57,10 @@ function setup({ agentGrant = true } = {}) {
       grants: { restore },
       spaces,
       store: (_n, ttl) => expiringStore(ttl),
+      resolve: async (actor) =>
+        ({ "agent.test": { did: AGENT }, "eve.test": { did: "did:plc:eve" } })[
+          actor
+        ],
     }),
     members,
     calls,
@@ -124,4 +136,33 @@ test("sends validate the message ID and text before any access", async () => {
   ])
     await assert.rejects(rooms.send(AGENT, ROOM_A, input));
   assert.deepEqual(calls, []);
+});
+
+test("an invitation is accepted only by the DID it names", async () => {
+  const { rooms, members } = setup();
+  const { invite, did } = await rooms.invite(OWNER, ROOM_B, "agent.test");
+  assert.equal(did, AGENT);
+  await assert.rejects(rooms.accept("did:plc:eve", invite), {
+    code: "WrongAccount",
+  });
+  await assert.rejects(rooms.invite(AGENT, ROOM_A, "eve.test"), {
+    code: "NotOwner",
+  });
+  await rooms.accept(AGENT, invite);
+  assert.ok(members.get(ROOM_B).has(AGENT));
+  await assert.rejects(rooms.accept(AGENT, invite), {
+    code: "InviteNotFound",
+  });
+  await rooms.history(AGENT, ROOM_B);
+});
+
+test("removal is enforced on the member's next request", async () => {
+  const { rooms } = setup();
+  await rooms.history(AGENT, ROOM_A);
+  await rooms.remove(OWNER, ROOM_A, AGENT);
+  await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "NotMember" });
+  await assert.rejects(
+    rooms.send(AGENT, ROOM_A, { messageId: "m1", text: "hi" }),
+    { code: "NotMember" },
+  );
 });

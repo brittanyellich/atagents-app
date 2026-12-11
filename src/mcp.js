@@ -357,6 +357,14 @@ const ERRORS = {
     "conversation_unavailable",
     "This agent is not a member of the room. Ask the room owner to invite it.",
   ],
+  InviteNotFound: [
+    "invite_unavailable",
+    "That invitation expired or was already used. Ask the room owner for a new one.",
+  ],
+  WrongAccount: [
+    "invite_unavailable",
+    "This invitation is for a different account than the one this agent is connected as.",
+  ],
   IdempotencyConflict: [
     "idempotency_conflict",
     "This messageId is already used with different text. Use a new ID only for a new message.",
@@ -456,6 +464,26 @@ export function createMcpServer(rooms, did) {
         throw new RoomError("InvalidCursor", "Pass cursor or pageCursor.");
       return rooms.history(did, room, { cursor, pageCursor });
     },
+  );
+  tool(
+    "list_invitations",
+    {
+      description:
+        "List pending room invitations addressed to this agent's account.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async () => ({ invitations: await rooms.invitations(did) }),
+  );
+  tool(
+    "accept_invitation",
+    {
+      description:
+        "Join a room by accepting an invitation addressed to this agent's account.",
+      inputSchema: { invite: z.string().max(64) },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    async ({ invite }) => rooms.accept(did, invite),
   );
   return server;
 }

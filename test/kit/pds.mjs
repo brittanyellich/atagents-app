@@ -1,4 +1,5 @@
 // Helpers for acceptance against a disposable vlPDS (test/kit/pds/build.sh).
+import { randomBytes } from "node:crypto";
 import { createAtproto } from "../../src/oauth.js";
 import { createRooms } from "../../src/rooms.js";
 import { OWNER_SETUP, PARTICIPANT } from "../../src/scopes.js";
@@ -11,7 +12,7 @@ const PASSWORD = "hunter2-password";
 
 let counter = 0;
 export async function account(name) {
-  const handle = `${name}${Date.now().toString(36)}${counter++}.vlpds.test`;
+  const handle = `${name.slice(0, 3)}${randomBytes(4).toString("hex")}${counter++}.vlpds.test`;
   const response = await fetch(
     new URL("/xrpc/com.atproto.server.createAccount", PDS),
     {
@@ -39,7 +40,12 @@ export function world(origin = "http://127.0.0.1:9") {
   };
   const atproto = createAtproto(origin, { store, localPds: PDS });
   const spaces = createSpaces({ resolve: atproto.resolve });
-  const rooms = createRooms({ grants: atproto, spaces, store });
+  const rooms = createRooms({
+    grants: atproto,
+    spaces,
+    store,
+    resolve: atproto.resolve,
+  });
   async function grant(who, purpose) {
     const scope = { owner: OWNER_SETUP, participant: PARTICIPANT }[purpose];
     const url = await atproto.authorize(who.handle, {

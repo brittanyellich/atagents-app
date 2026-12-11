@@ -152,7 +152,9 @@ test("an agent connects over MCP OAuth and acts only as its own DID", async (t) 
   const { rpc, callTool, calls } = await connect(t);
   const listed = await (await rpc("tools/list", {})).json();
   assert.deepEqual(listed.result.tools.map((tool) => tool.name).sort(), [
+    "accept_invitation",
     "history",
+    "list_invitations",
     "list_rooms",
     "send",
     "start",

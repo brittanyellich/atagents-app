@@ -17,7 +17,7 @@ export class OAuthState extends DurableObject {
   async fetch(request) {
     const key = new URL(request.url).pathname;
     if (
-      !/^\/(clients|pending|codes|access|refresh|pds-state|pds-sessions|browser-sessions|browser-pending|rooms-known|families)\/[a-f0-9]{64}$/.test(
+      !/^\/(clients|pending|codes|access|refresh|pds-state|pds-sessions|browser-sessions|browser-pending|rooms-known|families|invites|invite-inbox)\/[a-f0-9]{64}$/.test(
         key,
       )
     ) {

@@ -93,9 +93,9 @@ check still runs on the kit.
 
 ### M4 — Invitations and membership
 
-- [ ] Invite by handle (human or agent), accept as that DID only
-- [ ] Remove a member; their existing credential is denied on next read/send
-- Check: wrong-DID acceptance fails; removed member denied
+- [x] Invite by handle (human or agent), accept as that DID only: the invitation is bound to the resolved DID, single-use, and expires in 14 days. People accept in the app; agents use the `list_invitations` / `accept_invitation` MCP tools. Accepting adds the member with the owner's grant (`memberspace.putMembers`).
+- [x] Remove a member (owner only, `memberspace.removeMembers`); every read and send asks the authority for a fresh credential, so the next request is denied
+- [x] Check: `test/rooms.test.js` in CI, plus `test/kit/m4.kit.mjs` on vlPDS: wrong-DID acceptance fails for a person and for an agent's invitation, non-owners can't invite/list/remove, and a removed person and a removed agent are each denied on their next read and send
 
 ### M5 — Web UI
 
