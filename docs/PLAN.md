@@ -36,7 +36,7 @@ Each item is done when its check passes.
 - [x] New repo, Node 24 + Express app, Worker + Container + `OAuthState` Durable Object (Tabhoard pattern)
 - [x] `chat.atagents.room` and `chat.atagents.message` Lexicons with validation tests
 - [x] CI: tests + formatting
-- [ ] Private GitHub repo, CI green
+- [x] Private GitHub repo, CI green
 - [ ] Staging deploy on Cloudflare (`atagents.chat` zone), `/health` 204 on the live origin
 
 ### M1 — Sign-in and OAuth identity
