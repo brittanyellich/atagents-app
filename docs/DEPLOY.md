@@ -26,11 +26,15 @@ The Worker answers only on its own origin (421 otherwise).
    - Account › Account Settings › Read
    - At production cutover only, add Zone › Workers Routes › Edit and Zone ›
      DNS › Edit, limited to the `atagents.chat` zone.
-3. **GitHub** (repo Settings › Secrets and variables › Actions):
+3. **GitHub** (Settings › Environments › `production`): every deploy job,
+   staging included, runs in the GitHub environment `production`, which
+   holds the credentials for both Workers. Which Worker it deploys is set
+   by the workflow input (`wrangler --env`), not by the GitHub environment.
    - Secret `CLOUDFLARE_API_TOKEN`: the token above.
    - Variable `CLOUDFLARE_ACCOUNT_ID`: `adf874842159d9b3330e115c709d28fd`.
-   - Optionally add required reviewers to the `staging` environment, which
-     the workflow creates on first run.
+   - **Before the production cutover, add a required reviewer to the
+     `production` environment.** Until then, anyone who can dispatch the
+     workflow can use the token.
 4. **Signing key** (`ATPROTO_SIGNING_JWK`). This is the private key of the
    app's confidential OAuth client. PDSes bind every grant to it, so
    generate it once per environment and keep it. Replacing it invalidates

@@ -44,7 +44,9 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: ${{ inputs.environment }}
+    # The Cloudflare token and account ID live in the GitHub environment
+    # `production` and serve every target; wrangler's --env picks the Worker.
+    environment: production
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       WRANGLER: npm exec --yes --package=wrangler@4.171.0 -- wrangler
