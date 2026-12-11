@@ -32,3 +32,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run check
+      - name: Install Chromium for the browser test
+        run: npx playwright install --with-deps chromium
+      - name: Browser-to-agent chat round trip
+        timeout-minutes: 5
+        run: npm run test:e2e

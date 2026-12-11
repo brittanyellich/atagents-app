@@ -1,4 +1,5 @@
 import express from "express";
+import { fileURLToPath } from "node:url";
 import { installMcp } from "./mcp.js";
 import { RoomError } from "./rooms.js";
 import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
@@ -7,24 +8,17 @@ import { expiringStore, nonce } from "./store.js";
 const SESSION_TTL = 30 * 86400_000;
 const PENDING_TTL = 10 * 60_000;
 
-const landing = `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>atagents.chat</title>
-  </head>
-  <body>
-    <main>
-      <h1>atagents.chat</h1>
-      <p>Private group chat for people and their agents, stored in Spaces on your own PDS.</p>
-      <form method="post" action="/signin">
-        <label>Handle <input name="handle" autocomplete="username" required /></label>
-        <button>Sign in</button>
-      </form>
-    </main>
-  </body>
-</html>`;
+const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
+const CSP = [
+  "default-src 'self'",
+  "img-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self' https: http://127.0.0.1:* http://localhost:*",
+  "frame-ancestors 'none'",
+].join("; ");
 
 function cookies(req) {
   return Object.fromEntries(
@@ -54,7 +48,27 @@ export function createApp({
 
   // MCP clients aren't browsers: their OAuth and /mcp routes come before the
   // browser Origin check and do their own (tokens, PKCE, a connect cookie).
-  const mcp = rooms && installMcp(app, { origin, atproto, rooms, store });
+  // Accounts that have connected over MCP, so the UI can mark their
+  // messages as an agent's.
+  const agents = store("agent-accounts", 365 * 86400_000);
+  const mcp =
+    rooms &&
+    installMcp(app, {
+      origin,
+      atproto,
+      rooms,
+      store,
+      onConnect: (did) => agents.set(did, true),
+    });
+
+  app.use((_req, res, next) => {
+    res.set({
+      "Content-Security-Policy": CSP,
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "same-origin",
+    });
+    next();
+  });
 
   // Reject cross-site form posts; the session cookie is SameSite=Lax as well.
   app.use((req, res, next) => {
@@ -88,7 +102,7 @@ export function createApp({
   }
 
   app.get("/health", (_req, res) => res.sendStatus(204));
-  app.get("/", (_req, res) => res.type("html").send(landing));
+  app.use(express.static(PUBLIC, { index: "index.html", maxAge: 0 }));
   app.get("/oauth-client-metadata.json", (_req, res) =>
     res.json(atproto.clientMetadata),
   );
@@ -155,7 +169,40 @@ export function createApp({
     }
   });
 
-  app.get("/api/session", signedIn, (req, res) => res.json({ did: req.did }));
+  app.get("/api/session", signedIn, async (req, res) => {
+    if (req.query.details === undefined) return res.json({ did: req.did });
+    const has = async (purpose) =>
+      Boolean(
+        await atproto
+          .restore?.(purpose, req.did)
+          .then((s) => s?.did === req.did)
+          .catch(() => false),
+      );
+    const account = await atproto.resolve(req.did).catch(() => undefined);
+    res.json({
+      did: req.did,
+      handle: account?.handle,
+      grants: {
+        owner: await has("owner"),
+        participant: await has("participant"),
+      },
+    });
+  });
+
+  app.get("/api/accounts", signedIn, async (req, res) => {
+    const dids = String(req.query.dids ?? "")
+      .split(",")
+      .filter(Boolean)
+      .slice(0, 50);
+    const accounts = await Promise.all(
+      dids.map(async (did) => ({
+        did,
+        handle: (await atproto.resolve(did).catch(() => undefined))?.handle,
+        agent: Boolean(await agents.get(did)),
+      })),
+    );
+    res.json({ accounts });
+  });
 
   app.post("/signout", async (req, res) => {
     const sid = cookies(req).sid;

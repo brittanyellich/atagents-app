@@ -11,7 +11,8 @@
     "test": "node --test test/*.test.js",
     "check": "prettier --check .",
     "format": "prettier --write .",
-    "test:kit": "node --test test/kit/*.kit.mjs"
+    "test:kit": "node --test test/kit/*.kit.mjs",
+    "test:e2e": "node --test --test-concurrency=1 test/e2e/*.e2e.mjs"
   },
   "dependencies": {
     "@atproto-labs/fetch-node": "^0.6.0",
@@ -28,6 +29,7 @@
   },
   "devDependencies": {
     "@atproto/lexicon": "^0.7.23",
+    "playwright": "^1.66.0",
     "prettier": "^3.10.2"
   }
 }

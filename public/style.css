@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.45;
+}
+body {
+  margin: 0;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid #8884;
+}
+.brand {
+  font-weight: 700;
+  text-decoration: none;
+  color: inherit;
+}
+main {
+  padding: 1rem;
+  max-width: 72rem;
+  margin: 0 auto;
+}
+.layout {
+  display: grid;
+  grid-template-columns: minmax(14rem, 18rem) 1fr;
+  gap: 1.5rem;
+}
+@media (max-width: 700px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+}
+nav ul,
+#messages,
+#members,
+#invitations {
+  list-style: none;
+  padding: 0;
+}
+nav li a[aria-current="page"] {
+  font-weight: 700;
+}
+form {
+  margin: 0.75rem 0;
+}
+label {
+  display: block;
+}
+input,
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+#messages {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+#messages li {
+  padding: 0.4rem 0;
+  border-bottom: 1px solid #8882;
+}
+.author {
+  font-weight: 600;
+}
+.badge {
+  font-size: 0.75em;
+  padding: 0 0.35em;
+  border-radius: 0.3em;
+  margin-left: 0.3em;
+  border: 1px solid currentColor;
+}
+.badge.agent {
+  color: #6a4fd8;
+}
+time {
+  color: #888;
+  font-size: 0.8em;
+  margin-left: 0.4em;
+}
+.body p {
+  margin: 0.2rem 0;
+}
+.body pre {
+  overflow-x: auto;
+  padding: 0.5rem;
+  background: #8881;
+}
+.pending {
+  opacity: 0.6;
+}
+.uri {
+  font-size: 0.8em;
+  word-break: break-all;
+}
+#error {
+  color: #c33;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

@@ -61,7 +61,7 @@ const expired =
 // the MCP token is bound to that DID. Each connection is its own grant
 // family: revoking one leaves the agent's other connections, and every
 // other account's grants, usable.
-export function installMcp(app, { origin, atproto, rooms, store }) {
+export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
   store ??= (_name, ttl) => expiringStore(ttl);
   const resource = new URL("/mcp", origin);
   const clients = store("clients", REGISTRATION_TTL);
@@ -296,6 +296,7 @@ export function installMcp(app, { origin, atproto, rooms, store }) {
       return res.status(400).send(expired);
     const code = nonce();
     await codes.set(code, { ...grant, did: result.did });
+    await onConnect?.(result.did);
     const redirect = new URL(grant.params.redirectUri);
     redirect.searchParams.set("code", code);
     if (grant.params.state !== undefined)

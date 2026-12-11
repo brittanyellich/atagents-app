@@ -36,6 +36,8 @@ sh test/kit/pds/build.sh                       # once; prints the binary path
 ATAGENTS_PDS=<url> npm run test:kit
 ```
 
+Browser test (also in CI): `npx playwright install chromium`, then `npm run test:e2e`.
+
 ## Records
 
 - `chat.atagents.room` (`self`) — room name and description inside the room's Space
