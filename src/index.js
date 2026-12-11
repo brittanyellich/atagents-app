@@ -1,10 +1,36 @@
+import { JoseKey } from "@atproto/jwk-jose";
 import { createApp } from "./app.js";
+import { cloudStore } from "./cloud-store.js";
 import { appOrigin } from "./config.js";
+import { createAtproto } from "./oauth.js";
+import { createRooms } from "./rooms.js";
+import { createSpaces } from "./spaces.js";
+import { expiringStore } from "./store.js";
 
 const origin = appOrigin(process.env.APP_ORIGIN);
 const port = Number(process.env.PORT || new URL(origin).port || 3000);
 const cloud = process.env.ATAGENTS_CLOUDFLARE === "1";
+const key = cloud
+  ? await JoseKey.fromJWK(JSON.parse(process.env.ATPROTO_SIGNING_JWK))
+  : undefined;
+const store = cloud ? cloudStore : (_name, ttl) => expiringStore(ttl);
+const atproto = createAtproto(origin, {
+  key,
+  store,
+  localPds: cloud ? undefined : process.env.LOCAL_PDS,
+});
+const spaces = createSpaces({ resolve: atproto.resolve });
 
-createApp().listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
+createApp({
+  origin,
+  atproto,
+  rooms: createRooms({
+    grants: atproto,
+    spaces,
+    store,
+    resolve: atproto.resolve,
+  }),
+  store,
+}).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
   console.log("atagents.chat at " + origin),
 );

@@ -2,25 +2,258 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createApp } from "../src/app.js";
 import { appOrigin } from "../src/config.js";
+import { clientMetadata } from "../src/oauth.js";
+import { RoomError } from "../src/rooms.js";
+import {
+  CLIENT_SCOPE,
+  OWNER_SETUP,
+  PARTICIPANT,
+  SIGN_IN,
+} from "../src/scopes.js";
 
-async function serve(t) {
-  const server = createApp().listen(0, "127.0.0.1");
+const ALICE = "did:plc:alice";
+
+// Stands in for the PDS: records each authorization and completes the
+// callback for whichever account the test says approved it.
+function fakeAtproto({ approver = () => ALICE } = {}) {
+  const requests = new Map();
+  return {
+    requests,
+    clientMetadata: { client_id: "test" },
+    resolve: async (actor) =>
+      actor === "alice.test"
+        ? { did: ALICE, handle: "alice.test", pds: "https://pds.test" }
+        : undefined,
+    async authorize(actor, request) {
+      if (actor === "bad") throw new Error("bad handle");
+      const code = "code-" + requests.size;
+      requests.set(code, { actor, ...request });
+      return new URL("https://pds.test/authorize?code=" + code);
+    },
+    async callback(params, acceptsState) {
+      const request = requests.get(params.get("code"));
+      if (!request || !(await acceptsState(request.state)))
+        throw new Error("Sign-in expired.");
+      return {
+        did: approver(request),
+        purpose: request.purpose,
+        scope: request.scope,
+      };
+    },
+  };
+}
+
+async function serve(t, atproto = fakeAtproto(), rooms) {
+  const origin = "http://127.0.0.1";
+  const server = createApp({ origin, atproto, rooms }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await new Promise((resolve) => server.once("listening", resolve));
-  return `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const jar = new Map();
+  async function request(path, { form, json, cookie = true, ...init } = {}) {
+    const response = await fetch(base + path, {
+      redirect: "manual",
+      ...init,
+      ...(form && {
+        method: "POST",
+        body: new URLSearchParams(form),
+      }),
+      ...(json && { method: "POST", body: JSON.stringify(json) }),
+      headers: {
+        ...(json && { "Content-Type": "application/json" }),
+        ...(init.method === "POST" || form || json ? { Origin: origin } : {}),
+        ...(cookie && jar.size
+          ? {
+              Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; "),
+            }
+          : {}),
+      },
+    });
+    for (const line of response.headers.getSetCookie()) {
+      const [pair] = line.split(";");
+      const [name, value] = pair.split("=");
+      if (value) jar.set(name, value);
+      else jar.delete(name);
+    }
+    return response;
+  }
+  async function authorize(path, form) {
+    const start = await request(path, { form });
+    assert.equal(start.status, 303);
+    const code = new URL(start.headers.get("location")).searchParams.get(
+      "code",
+    );
+    return request("/oauth/callback?code=" + code);
+  }
+  return { atproto, request, authorize, jar };
 }
 
 test("health and landing page respond", async (t) => {
-  const base = await serve(t);
-  assert.equal((await fetch(base + "/health")).status, 204);
-  const home = await fetch(base + "/");
-  assert.equal(home.status, 200);
-  assert.match(await home.text(), /atagents\.chat/);
-  assert.equal((await fetch(base + "/nope")).status, 404);
+  const { request } = await serve(t);
+  assert.equal((await request("/health")).status, 204);
+  assert.match(await (await request("/")).text(), /atagents\.chat/);
+  assert.equal((await request("/nope")).status, 404);
+});
+
+test("sign-in requests identity only and creates a browser session", async (t) => {
+  const { atproto, request, authorize } = await serve(t);
+  assert.equal((await request("/api/session")).status, 401);
+  const done = await authorize("/signin", { handle: "@alice.test" });
+  assert.equal(done.status, 303);
+  const [signin] = atproto.requests.values();
+  assert.deepEqual(
+    [signin.actor, signin.purpose, signin.scope],
+    ["alice.test", "signin", SIGN_IN],
+  );
+  assert.deepEqual(await (await request("/api/session")).json(), {
+    did: ALICE,
+  });
+  assert.equal((await request("/signout", { method: "POST" })).status, 204);
+  assert.equal((await request("/api/session")).status, 401);
+});
+
+test("callback needs the browser that started it", async (t) => {
+  const { request, jar } = await serve(t);
+  const start = await request("/signin", { form: { handle: "alice.test" } });
+  const code = new URL(start.headers.get("location")).searchParams.get("code");
+  jar.clear();
+  const done = await request("/oauth/callback?code=" + code);
+  assert.equal(done.status, 400);
+  assert.equal((await request("/api/session")).status, 401);
+});
+
+test("a state is single use", async (t) => {
+  const { request } = await serve(t);
+  const start = await request("/signin", { form: { handle: "alice.test" } });
+  const code = new URL(start.headers.get("location")).searchParams.get("code");
+  const binding = start.headers
+    .getSetCookie()
+    .find((c) => c.startsWith("oauth="));
+  assert.equal((await request("/oauth/callback?code=" + code)).status, 303);
+  const replay = await fetch(
+    new URL("/oauth/callback?code=" + code, start.url),
+    { redirect: "manual", headers: { Cookie: binding.split(";")[0] } },
+  );
+  assert.equal(replay.status, 400);
+});
+
+test("owner and chat grants need a session and request their own scopes", async (t) => {
+  const { atproto, request, authorize } = await serve(t);
+  assert.equal(
+    (await request("/connect/owner", { method: "POST" })).status,
+    401,
+  );
+  await authorize("/signin", { handle: "alice.test" });
+  assert.equal((await authorize("/connect/owner", {})).status, 303);
+  assert.equal((await authorize("/connect/chat", {})).status, 303);
+  const [, owner, participant] = atproto.requests.values();
+  assert.deepEqual(
+    [owner.actor, owner.purpose, owner.scope],
+    [ALICE, "owner", OWNER_SETUP],
+  );
+  assert.deepEqual(
+    [participant.actor, participant.purpose, participant.scope],
+    [ALICE, "participant", PARTICIPANT],
+  );
+});
+
+test("a grant approved by another account is refused", async (t) => {
+  let approver = () => ALICE;
+  const { authorize } = await serve(
+    t,
+    fakeAtproto({ approver: (r) => approver(r) }),
+  );
+  await authorize("/signin", { handle: "alice.test" });
+  approver = () => "did:plc:mallory";
+  assert.equal((await authorize("/connect/owner", {})).status, 403);
+});
+
+test("cross-site posts are rejected", async (t) => {
+  const { request } = await serve(t);
+  const health = await request("/health");
+  const foreign = await fetch(new URL("/signin", health.url), {
+    method: "POST",
+    redirect: "manual",
+    headers: {
+      Origin: "https://evil.test",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: "handle=alice.test",
+  });
+  assert.equal(foreign.status, 403);
+});
+
+test("resolve returns the verified PDS for a handle", async (t) => {
+  const { request } = await serve(t);
+  assert.deepEqual(
+    await (await request("/api/resolve?actor=alice.test")).json(),
+    {
+      did: ALICE,
+      handle: "alice.test",
+      pds: "https://pds.test",
+    },
+  );
+  assert.equal((await request("/api/resolve?actor=nobody.test")).status, 404);
+});
+
+test("client metadata is a confidential web client on the canonical origin", () => {
+  const metadata = clientMetadata("https://atagents.chat", {
+    confidential: true,
+  });
+  assert.equal(
+    metadata.client_id,
+    "https://atagents.chat/oauth-client-metadata.json",
+  );
+  assert.deepEqual(metadata.redirect_uris, [
+    "https://atagents.chat/oauth/callback",
+  ]);
+  assert.equal(metadata.jwks_uri, "https://atagents.chat/oauth/jwks.json");
+  assert.equal(metadata.token_endpoint_auth_method, "private_key_jwt");
+  assert.equal(metadata.scope, CLIENT_SCOPE);
+  const local = clientMetadata("http://127.0.0.1:3000", {
+    confidential: false,
+  });
+  assert.match(local.client_id, /^http:\/\/localhost\?/);
+  assert.equal(local.token_endpoint_auth_method, "none");
 });
 
 test("origin must be canonical HTTPS or loopback HTTP", () => {
   assert.equal(appOrigin("https://atagents.chat"), "https://atagents.chat");
   assert.throws(() => appOrigin("http://atagents.chat"));
   assert.throws(() => appOrigin("https://atagents.chat/path"));
+});
+
+test("room routes act as the signed-in account and map room errors", async (t) => {
+  const calls = [];
+  const rooms = {
+    async list(did) {
+      calls.push(["list", did]);
+      return ["at:space/did:plc:o/chat.atagents.room/a"];
+    },
+    async send(did, room, input) {
+      calls.push(["send", did, room, input.messageId]);
+      throw new RoomError("NotMember", "no");
+    },
+    async history(did, room, options) {
+      calls.push(["history", did, room, options.cursor]);
+      return { room, messages: [] };
+    },
+  };
+  const { request, authorize } = await serve(t, fakeAtproto(), rooms);
+  assert.equal((await request("/api/rooms")).status, 401);
+  await authorize("/signin", { handle: "alice.test" });
+  assert.deepEqual(await (await request("/api/rooms")).json(), {
+    rooms: ["at:space/did:plc:o/chat.atagents.room/a"],
+  });
+  const sent = await request("/api/room/messages", {
+    json: { room: "r", messageId: "m1", text: "hi", did: "did:plc:evil" },
+  });
+  assert.equal(sent.status, 403);
+  assert.equal((await sent.json()).error, "NotMember");
+  await request("/api/room/history?room=r&cursor=");
+  assert.deepEqual(calls, [
+    ["list", ALICE],
+    ["send", ALICE, "r", "m1"],
+    ["history", ALICE, "r", ""],
+  ]);
 });

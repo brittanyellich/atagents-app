@@ -1,26 +1,319 @@
 import express from "express";
+import { fileURLToPath } from "node:url";
+import { installMcp } from "./mcp.js";
+import { RoomError } from "./rooms.js";
+import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
+import { expiringStore, nonce } from "./store.js";
 
-const landing = `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>atagents.chat</title>
-  </head>
-  <body>
-    <main>
-      <h1>atagents.chat</h1>
-      <p>Private group chat for people and their agents, stored in Spaces on your own PDS.</p>
-      <p>Coming soon.</p>
-    </main>
-  </body>
-</html>`;
+const SESSION_TTL = 30 * 86400_000;
+const PENDING_TTL = 10 * 60_000;
 
-export function createApp() {
+const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
+const CSP = [
+  "default-src 'self'",
+  "img-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self' https: http://127.0.0.1:* http://localhost:*",
+  "frame-ancestors 'none'",
+].join("; ");
+
+function cookies(req) {
+  return Object.fromEntries(
+    (req.headers.cookie ?? "")
+      .split(";")
+      .map((part) => part.trim().split("="))
+      .filter(([name, value]) => name && value)
+      .map(([name, value]) => [name, decodeURIComponent(value)]),
+  );
+}
+
+export function createApp({
+  origin,
+  atproto,
+  rooms,
+  store = (_name, ttl) => expiringStore(ttl),
+}) {
   const app = express();
+  const secure = origin.startsWith("https:");
+  const sessions = store("browser-sessions", SESSION_TTL);
+  const pending = store("browser-pending", PENDING_TTL);
+  const cookie = (name, value, maxAge) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
+
   app.disable("x-powered-by");
+  app.set("trust proxy", secure);
+
+  // MCP clients aren't browsers: their OAuth and /mcp routes come before the
+  // browser Origin check and do their own (tokens, PKCE, a connect cookie).
+  // Accounts that have connected over MCP, so the UI can mark their
+  // messages as an agent's.
+  const agents = store("agent-accounts", 365 * 86400_000);
+  const mcp =
+    rooms &&
+    installMcp(app, {
+      origin,
+      atproto,
+      rooms,
+      store,
+      onConnect: (did) => agents.set(did, true),
+    });
+
+  app.use((_req, res, next) => {
+    res.set({
+      "Content-Security-Policy": CSP,
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "same-origin",
+    });
+    next();
+  });
+
+  // Reject cross-site form posts; the session cookie is SameSite=Lax as well.
+  app.use((req, res, next) => {
+    if (req.method === "POST" && req.headers.origin !== origin)
+      return res.sendStatus(403);
+    next();
+  });
+
+  async function currentDid(req) {
+    const sid = cookies(req).sid;
+    return sid ? (await sessions.get(sid))?.did : undefined;
+  }
+
+  async function startAuthorization(res, actor, purpose, scope) {
+    const binding = nonce();
+    const appState = nonce();
+    await pending.set(appState, { binding });
+    const url = await atproto.authorize(actor, {
+      purpose,
+      scope,
+      state: appState,
+    });
+    res.append("Set-Cookie", cookie("oauth", binding, PENDING_TTL / 1000));
+    res.redirect(303, url.toString());
+  }
+
+  async function signedIn(req, res, next) {
+    req.did = await currentDid(req);
+    if (!req.did) return res.status(401).json({ error: "SignInRequired" });
+    next();
+  }
+
   app.get("/health", (_req, res) => res.sendStatus(204));
-  app.get("/", (_req, res) => res.type("html").send(landing));
+  app.use(express.static(PUBLIC, { index: "index.html", maxAge: 0 }));
+  app.get("/oauth-client-metadata.json", (_req, res) =>
+    res.json(atproto.clientMetadata),
+  );
+  app.get("/oauth/jwks.json", (_req, res) =>
+    atproto.jwks ? res.json(atproto.jwks) : res.sendStatus(404),
+  );
+
+  app.get("/api/resolve", async (req, res) => {
+    const account = await atproto.resolve(req.query.actor).catch(() => null);
+    if (!account) return res.status(404).json({ error: "NotFound" });
+    res.json(account);
+  });
+
+  app.post(
+    "/signin",
+    express.urlencoded({ extended: false, limit: "4kb" }),
+    async (req, res) => {
+      const handle = String(req.body?.handle ?? "")
+        .trim()
+        .replace(/^@/, "");
+      try {
+        await startAuthorization(res, handle, "signin", SIGN_IN);
+      } catch {
+        res.status(400).json({ error: "InvalidHandle" });
+      }
+    },
+  );
+
+  app.post("/connect/owner", signedIn, async (req, res) => {
+    await startAuthorization(res, req.did, "owner", OWNER_SETUP);
+  });
+
+  app.post("/connect/chat", signedIn, async (req, res) => {
+    await startAuthorization(res, req.did, "participant", PARTICIPANT);
+  });
+
+  app.get("/oauth/callback", async (req, res) => {
+    const binding = cookies(req).oauth;
+    res.append("Set-Cookie", cookie("oauth", "", 0));
+    try {
+      const params = new URLSearchParams(req.originalUrl.split("?")[1] ?? "");
+      let mcpState;
+      const result = await atproto.callback(params, async (appState) => {
+        if (mcp && (await mcp.accepts(req, appState))) {
+          mcpState = appState;
+          return true;
+        }
+        const saved = await pending.take(appState);
+        return Boolean(binding) && saved?.binding === binding;
+      });
+      if (mcpState) return await mcp.finish(req, res, result, mcpState);
+      if (result.purpose === "signin") {
+        const sid = nonce();
+        await sessions.set(sid, { did: result.did });
+        res.append("Set-Cookie", cookie("sid", sid, SESSION_TTL / 1000));
+      } else if (result.did !== (await currentDid(req))) {
+        // A grant is only accepted for the account signed in to this browser.
+        return res.status(403).json({ error: "AccountMismatch" });
+      }
+      res.redirect(303, "/");
+    } catch (error) {
+      if (process.env.DEBUG_OAUTH) console.error(error);
+      res.status(400).json({ error: "AuthorizationFailed" });
+    }
+  });
+
+  app.get("/api/session", signedIn, async (req, res) => {
+    if (req.query.details === undefined) return res.json({ did: req.did });
+    const has = async (purpose) =>
+      Boolean(
+        await atproto
+          .restore?.(purpose, req.did)
+          .then((s) => s?.did === req.did)
+          .catch(() => false),
+      );
+    const account = await atproto.resolve(req.did).catch(() => undefined);
+    res.json({
+      did: req.did,
+      handle: account?.handle,
+      grants: {
+        owner: await has("owner"),
+        participant: await has("participant"),
+      },
+    });
+  });
+
+  app.get("/api/accounts", signedIn, async (req, res) => {
+    const dids = String(req.query.dids ?? "")
+      .split(",")
+      .filter(Boolean)
+      .slice(0, 50);
+    const accounts = await Promise.all(
+      dids.map(async (did) => ({
+        did,
+        handle: (await atproto.resolve(did).catch(() => undefined))?.handle,
+        agent: Boolean(await agents.get(did)),
+      })),
+    );
+    res.json({ accounts });
+  });
+
+  app.post("/signout", async (req, res) => {
+    const sid = cookies(req).sid;
+    if (sid) await sessions.del(sid);
+    res.append("Set-Cookie", cookie("sid", "", 0));
+    res.sendStatus(204);
+  });
+
+  const ROOM_STATUS = {
+    InvalidRoom: 400,
+    InvalidName: 400,
+    InvalidMessageId: 400,
+    InvalidText: 400,
+    InvalidCursor: 400,
+    UnknownAccount: 400,
+    NotOwner: 403,
+    WrongAccount: 403,
+    InviteNotFound: 404,
+    GrantRequired: 403,
+    OwnerGrantRequired: 403,
+    NotMember: 403,
+    IdempotencyConflict: 409,
+    Unavailable: 502,
+  };
+  const roomRoute = (handler) => async (req, res) => {
+    try {
+      res.json(await handler(req));
+    } catch (error) {
+      if (!(error instanceof RoomError)) throw error;
+      res
+        .status(ROOM_STATUS[error.code] ?? 400)
+        .json({ error: error.code, message: error.message });
+    }
+  };
+  const text = (value) => (typeof value === "string" ? value : undefined);
+  const json = express.json({ limit: "32kb" });
+
+  if (rooms) {
+    app.get(
+      "/api/rooms",
+      signedIn,
+      roomRoute(async (req) => ({ rooms: await rooms.list(req.did) })),
+    );
+    app.post(
+      "/api/rooms",
+      signedIn,
+      json,
+      roomRoute((req) => rooms.create(req.did, { name: req.body?.name })),
+    );
+    app.get(
+      "/api/room",
+      signedIn,
+      roomRoute((req) => rooms.open(req.did, text(req.query.room))),
+    );
+    app.get(
+      "/api/room/history",
+      signedIn,
+      roomRoute((req) =>
+        rooms.history(req.did, text(req.query.room), {
+          cursor: text(req.query.cursor),
+          pageCursor: text(req.query.pageCursor),
+        }),
+      ),
+    );
+    app.post(
+      "/api/room/messages",
+      signedIn,
+      json,
+      roomRoute((req) =>
+        rooms.send(req.did, text(req.body?.room), {
+          messageId: req.body?.messageId,
+          text: req.body?.text,
+        }),
+      ),
+    );
+    app.post(
+      "/api/room/invites",
+      signedIn,
+      json,
+      roomRoute((req) =>
+        rooms.invite(req.did, text(req.body?.room), text(req.body?.invitee)),
+      ),
+    );
+    app.get(
+      "/api/invitations",
+      signedIn,
+      roomRoute(async (req) => ({
+        invitations: await rooms.invitations(req.did),
+      })),
+    );
+    app.post(
+      "/api/invitations/accept",
+      signedIn,
+      json,
+      roomRoute((req) => rooms.accept(req.did, text(req.body?.invite))),
+    );
+    app.get(
+      "/api/room/members",
+      signedIn,
+      roomRoute((req) => rooms.members(req.did, text(req.query.room))),
+    );
+    app.post(
+      "/api/room/members/remove",
+      signedIn,
+      json,
+      roomRoute((req) =>
+        rooms.remove(req.did, text(req.body?.room), text(req.body?.did)),
+      ),
+    );
+  }
+
   app.use((_req, res) => res.sendStatus(404));
   return app;
 }

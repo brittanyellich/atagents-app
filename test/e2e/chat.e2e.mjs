@@ -1,0 +1,234 @@
+// Browser-to-agent round trip (ported from the vlPDS pilot's #133): a person
+// in Chromium and an agent over MCP chat in one room, the agent's reply shows
+// up live with agent attribution, the conversation survives a reload, and an
+// outsider and a removed agent are refused.
+// Usage: npm run test:e2e (runs in CI; needs `npx playwright install chromium`)
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { after, before, test } from "node:test";
+import express from "express";
+import { chromium } from "playwright";
+import { createApp } from "../../src/app.js";
+import { createRooms } from "../../src/rooms.js";
+import { expiringStore } from "../../src/store.js";
+import { connectAgent } from "./agent.mjs";
+import { fakePds } from "./fakes.mjs";
+
+let server, origin, pds, browser, agent, alicePage, roomUri;
+
+before(async () => {
+  server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  pds = fakePds(origin);
+  for (const handle of ["alice.test", "eve.test", "helper.test"])
+    pds.addAccount(handle);
+  const stores = new Map();
+  const store = (name, ttl) => {
+    if (!stores.has(name)) stores.set(name, expiringStore(ttl));
+    return stores.get(name);
+  };
+  const rooms = createRooms({
+    grants: pds.atproto,
+    spaces: pds.spaces,
+    store,
+    resolve: pds.atproto.resolve,
+  });
+  const outer = express();
+  outer.use(pds.router);
+  outer.use(createApp({ origin, atproto: pds.atproto, rooms, store }));
+  server.on("request", outer);
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await agent?.close();
+  await browser?.close();
+  server?.close();
+});
+
+async function signIn(handle) {
+  const page = await (await browser.newContext()).newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error));
+  page.errors = errors;
+  await page.goto(origin);
+  await page.getByLabel("Handle", { exact: true }).fill(handle);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign out" }).waitFor();
+  return page;
+}
+
+const approve = async (url) => {
+  const response = await fetch(url, { redirect: "manual" });
+  return new URL(response.headers.get("location"), origin);
+};
+
+test("a person grants access and creates a room in the browser", async () => {
+  alicePage = await signIn("alice.test");
+  await alicePage.getByRole("button", { name: "Connect to chat" }).click();
+  await alicePage.getByRole("button", { name: "Allow room setup" }).click();
+  await alicePage.getByLabel("New room name").waitFor();
+  assert.equal(
+    await alicePage
+      .getByRole("button", { name: "Connect to chat" })
+      .isVisible(),
+    false,
+  );
+  await alicePage.getByLabel("New room name").fill("Launch plan");
+  await alicePage.getByRole("button", { name: "Create room" }).click();
+  await alicePage.getByRole("heading", { name: "Launch plan" }).waitFor();
+  roomUri = await alicePage.locator("#room-uri").textContent();
+  assert.match(roomUri, /^at:space\/did:plc:alice\w*\/chat\.atagents\.room\//);
+  await alicePage
+    .getByRole("navigation", { name: "Rooms" })
+    .getByRole("link", { name: "Launch plan" })
+    .waitFor();
+});
+
+test("the agent connects over MCP as itself and joins by invitation", async () => {
+  agent = await connectAgent(origin, "helper.test", approve);
+  assert.equal(
+    (await agent.call("start", { room: roomUri })).code,
+    "conversation_unavailable",
+  );
+  await alicePage.getByText("Members", { exact: true }).click();
+  await alicePage.getByLabel("Invite by handle").fill("helper.test");
+  await alicePage.getByRole("button", { name: "Invite", exact: true }).click();
+  await alicePage.getByText("Invited helper.test").waitFor();
+  const { invitations } = await agent.call("list_invitations");
+  assert.equal(invitations.length, 1);
+  assert.deepEqual(
+    await agent.call("accept_invitation", { invite: invitations[0].invite }),
+    {
+      room: roomUri,
+    },
+  );
+});
+
+test("browser to agent and back, live, with attribution", async () => {
+  const messages = alicePage.getByRole("list", { name: "Messages" });
+  await alicePage
+    .getByLabel("Message", { exact: true })
+    .fill("Can you draft the **agenda**?");
+  await alicePage.getByRole("button", { name: "Send" }).click();
+  await messages.locator("strong", { hasText: "agenda" }).waitFor();
+
+  const first = await agent.call("history", { room: roomUri, cursor: "" });
+  assert.deepEqual(
+    first.messages.map((m) => m.text),
+    ["Can you draft the **agenda**?"],
+  );
+  const sent = await agent.call("send", {
+    room: roomUri,
+    messageId: "reply1",
+    text: "Sure:\n- intro\n- demo\n\n<img src=https://evil.test/x.png>",
+  });
+  assert.equal(sent.authorDid, "did:plc:helperxx");
+
+  const reply = messages.locator(":scope > li").filter({ hasText: "demo" });
+  await reply.waitFor({ timeout: 10000 });
+  assert.equal(await reply.locator(".author").textContent(), "helper.test");
+  assert.equal(await reply.locator(".badge").textContent(), "Agent");
+  assert.equal(await reply.locator("li").count(), 2);
+  assert.equal(await reply.locator("img").count(), 0);
+  assert.match(
+    await reply.textContent(),
+    /<img src=https:\/\/evil\.test\/x\.png>/,
+  );
+  const mine = messages.locator(":scope > li").filter({ hasText: "agenda" });
+  assert.equal(await mine.locator(".badge").textContent(), "Person");
+
+  const next = await agent.call("history", {
+    room: roomUri,
+    cursor: first.resumeCursor,
+  });
+  assert.deepEqual(
+    next.messages.map((m) => m.messageId),
+    ["reply1"],
+  );
+  const again = await agent.call("send", {
+    room: roomUri,
+    messageId: "reply1",
+    text: "Sure:\n- intro\n- demo\n\n<img src=https://evil.test/x.png>",
+  });
+  assert.equal(again.cid, sent.cid);
+});
+
+test("a send whose response is lost retries with the same message ID", async () => {
+  const bodies = [];
+  let first = true;
+  await alicePage.route("**/api/room/messages", async (route) => {
+    bodies.push(JSON.parse(route.request().postData()));
+    const response = await route.fetch();
+    if (first) {
+      first = false;
+      return route.fulfill({
+        status: 502,
+        json: { error: "Unavailable", message: "Gateway timeout" },
+      });
+    }
+    await route.fulfill({ response });
+  });
+  await alicePage.getByLabel("Message", { exact: true }).fill("Thanks!");
+  await alicePage.getByRole("button", { name: "Send" }).click();
+  await alicePage.getByRole("button", { name: "Retry" }).click();
+  const messages = alicePage.getByRole("list", { name: "Messages" });
+  await messages
+    .locator(":scope > li")
+    .filter({ hasText: "Thanks!" })
+    .waitFor();
+  await alicePage.unroute("**/api/room/messages");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].messageId, bodies[1].messageId);
+  assert.equal(
+    await messages
+      .locator(":scope > li")
+      .filter({ hasText: "Thanks!" })
+      .count(),
+    1,
+  );
+});
+
+test("history survives a reload and reconnecting", async () => {
+  await alicePage.reload();
+  const messages = alicePage.getByRole("list", { name: "Messages" });
+  await messages.locator(":scope > li").filter({ hasText: "demo" }).waitFor();
+  assert.equal(await messages.locator(":scope > li").count(), 3);
+  const fresh = await connectAgent(origin, "helper.test", approve);
+  const read = await fresh.call("history", { room: roomUri });
+  assert.equal(read.messages.length, 3);
+  await fresh.close();
+  assert.deepEqual(alicePage.errors, []);
+});
+
+test("an outsider can't open the room; a removed agent is cut off", async () => {
+  const eve = await signIn("eve.test");
+  await eve.getByRole("button", { name: "Connect to chat" }).click();
+  await eve.getByLabel("Open by room URI").fill(roomUri);
+  await eve.getByRole("button", { name: "Open", exact: true }).click();
+  await eve.getByRole("heading", { name: "Room unavailable" }).waitFor();
+  assert.equal(
+    await eve
+      .getByRole("list", { name: "Messages" })
+      .locator(":scope > li")
+      .count(),
+    0,
+  );
+  await eve.getByRole("alert").filter({ hasText: "not a member" }).waitFor();
+
+  await alicePage.getByText("Members", { exact: true }).click();
+  await alicePage.getByRole("button", { name: "Remove helper.test" }).click();
+  await alicePage
+    .getByRole("button", { name: "Remove helper.test" })
+    .waitFor({ state: "detached" });
+  assert.equal(
+    (await agent.call("history", { room: roomUri })).code,
+    "conversation_unavailable",
+  );
+  assert.equal(
+    (await agent.call("send", { room: roomUri, messageId: "late", text: "hi" }))
+      .code,
+    "conversation_unavailable",
+  );
+});

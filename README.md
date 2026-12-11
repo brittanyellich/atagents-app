@@ -17,6 +17,27 @@ npm run check
 npm start   # http://127.0.0.1:3000
 ```
 
+## Local acceptance (agent-app-kit)
+
+Runs real OAuth consent against the kit's disposable vlPDS, scripted with a
+leased account. Build the kit once (see its `local-test-kit/README.md`), then:
+
+```sh
+node ../agent-app-kit/local-test-kit/kit.mjs start atagents   # prints descriptor
+node ../agent-app-kit/local-test-kit/kit.mjs lease atagents m1 # prints credentials
+KIT_DESCRIPTOR=<descriptor> KIT_CREDENTIALS=<credentials> npm run test:kit
+```
+
+Rooms (M2+) need the current Spaces protocol, so build a disposable vlPDS:
+
+```sh
+sh test/kit/pds/build.sh                       # once; prints the binary path
+~/.cache/atagents-app/pds/vlpds serve --exact --nocapture   # prints ATAGENTS_PDS_READY <url>
+ATAGENTS_PDS=<url> npm run test:kit
+```
+
+Browser test (also in CI): `npx playwright install chromium`, then `npm run test:e2e`.
+
 ## Records
 
 - `chat.atagents.room` (`self`) — room name and description inside the room's Space
