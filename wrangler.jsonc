@@ -2,7 +2,8 @@
   "name": "atagents-chat",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-12-04",
-  "workers_dev": true,
+  "workers_dev": false,
+  "routes": [{ "pattern": "atagents.chat", "custom_domain": true }],
   "preview_urls": false,
   "vars": {
     "APP_ORIGIN": "https://atagents.chat",

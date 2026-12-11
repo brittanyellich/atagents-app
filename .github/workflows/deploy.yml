@@ -1,15 +1,15 @@
 name: Deploy
 
-# Manual only. Staging is the workers.dev Worker atagents-chat-staging;
-# production (atagents.chat) is added at cutover.
+# Manual only. Production is the Worker atagents-chat on the atagents.chat
+# custom domain. The staging config in wrangler.jsonc is kept but unused.
 on:
   workflow_dispatch:
     inputs:
       environment:
         description: Where to deploy
         type: choice
-        options: [staging]
-        default: staging
+        options: [production]
+        default: production
 
 permissions:
   contents: read
@@ -44,11 +44,15 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: ${{ inputs.environment }}
+    # The Cloudflare token and account ID live in the GitHub environment
+    # `production`.
+    environment: production
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       WRANGLER: npm exec --yes --package=wrangler@4.171.0 -- wrangler
       TARGET: ${{ inputs.environment }}
+      # Production is wrangler's top-level config, so it takes no --env.
+      ENV_ARGS: ${{ inputs.environment != 'production' && format('--env {0}', inputs.environment) || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -64,7 +68,8 @@ jobs:
               .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*/g, (m, s) => s ?? "")
               .replace(/,(\s*[}\]])/g, "$1");
             const config = JSON.parse(text);
-            const origin = config.env[process.env.TARGET].vars.APP_ORIGIN;
+            const target = process.env.TARGET;
+            const origin = (target === "production" ? config : config.env[target]).vars.APP_ORIGIN;
             if (!origin.startsWith("https://") || new URL(origin).origin !== origin)
               throw new Error("APP_ORIGIN must be an HTTPS origin without a trailing slash.");
             console.log(origin);
@@ -80,7 +85,7 @@ jobs:
           fi
           # The secret list is empty before the first deploy; the container
           # refuses to start without the key, so fail early instead.
-          if ! $WRANGLER secret list --env "$TARGET" --format json 2>/dev/null |
+          if ! $WRANGLER secret list $ENV_ARGS --format json 2>/dev/null |
               grep -q '"ATPROTO_SIGNING_JWK"'; then
             echo "::error::Set ATPROTO_SIGNING_JWK on the $TARGET Worker first (docs/DEPLOY.md)."
             exit 1
@@ -88,7 +93,7 @@ jobs:
       - name: Deploy the Worker and container
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: $WRANGLER deploy --env "$TARGET"
+        run: $WRANGLER deploy $ENV_ARGS
       - name: Check the site, OAuth client and MCP discovery
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 10 --max-time 40 "$APP_ORIGIN/health"
