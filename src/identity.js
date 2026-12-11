@@ -23,6 +23,6 @@ export function createIdentity(resolver) {
       claimed &&
       (!byDid ||
         (await resolver.handle.resolve(claimed).catch(() => null)) === did);
-    return { did, handle: verified ? claimed : undefined, pds };
+    return { did, handle: verified ? claimed : undefined, pds, didDoc: doc };
   };
 }

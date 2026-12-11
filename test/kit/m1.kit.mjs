@@ -11,8 +11,12 @@ import { OWNER_SETUP, PARTICIPANT, missingScopes } from "../../src/scopes.js";
 import { expiringStore } from "../../src/store.js";
 import { approve } from "./consent.mjs";
 
-const descriptor = JSON.parse(readFileSync(process.env.KIT_DESCRIPTOR));
-const lease = JSON.parse(readFileSync(process.env.KIT_CREDENTIALS));
+const skip =
+  !process.env.KIT_DESCRIPTOR && "set KIT_DESCRIPTOR and KIT_CREDENTIALS";
+const descriptor = skip
+  ? {}
+  : JSON.parse(readFileSync(process.env.KIT_DESCRIPTOR));
+const lease = skip ? {} : JSON.parse(readFileSync(process.env.KIT_CREDENTIALS));
 
 // One store map shared across app instances stands in for durable storage,
 // so a second instance models a restart.
@@ -73,49 +77,53 @@ async function consent(request, origin, path, account, body) {
 }
 
 for (const role of ["owner", "member"]) {
-  test(`${role}: sign-in, owner and participant consent, restart`, async (t) => {
-    const account = lease[role] ?? lease.actors?.[role];
-    const { origin, atproto } = await boot(t);
-    const request = browser(origin);
+  test(
+    `${role}: sign-in, owner and participant consent, restart`,
+    { skip },
+    async (t) => {
+      const account = lease[role] ?? lease.actors?.[role];
+      const { origin, atproto } = await boot(t);
+      const request = browser(origin);
 
-    const signedIn = await consent(request, origin, "/signin", account, {
-      handle: account.handle,
-    });
-    assert.equal(signedIn.status, 303);
-    assert.deepEqual(await (await request("/api/session")).json(), {
-      did: account.did,
-    });
+      const signedIn = await consent(request, origin, "/signin", account, {
+        handle: account.handle,
+      });
+      assert.equal(signedIn.status, 303);
+      assert.deepEqual(await (await request("/api/session")).json(), {
+        did: account.did,
+      });
 
-    for (const [path, purpose, scope] of [
-      ["/connect/owner", "owner", OWNER_SETUP],
-      ["/connect/chat", "participant", PARTICIPANT],
-    ]) {
-      const done = await consent(request, origin, path, account);
-      assert.equal(done.status, 303, path);
-      const session = await atproto.restore(purpose, account.did);
-      const info = await session.getTokenInfo();
-      assert.deepEqual(
-        missingScopes(info.scope, scope, account.did),
-        [],
-        purpose,
+      for (const [path, purpose, scope] of [
+        ["/connect/owner", "owner", OWNER_SETUP],
+        ["/connect/chat", "participant", PARTICIPANT],
+      ]) {
+        const done = await consent(request, origin, path, account);
+        assert.equal(done.status, 303, path);
+        const session = await atproto.restore(purpose, account.did);
+        const info = await session.getTokenInfo();
+        assert.deepEqual(
+          missingScopes(info.scope, scope, account.did),
+          [],
+          purpose,
+        );
+      }
+      // Each grant is stored under its own purpose.
+      const owner = await (
+        await atproto.restore("owner", account.did)
+      ).getTokenInfo();
+      assert.doesNotMatch(owner.scope, /authority=\*/);
+
+      // Restart: a new app instance over the same storage keeps the session.
+      const restarted = await boot(t);
+      const again = await fetch(new URL("/api/session", restarted.origin), {
+        headers: { Cookie: request.cookie() },
+      });
+      assert.deepEqual(await again.json(), { did: account.did });
+      const participant = await restarted.atproto.restore(
+        "participant",
+        account.did,
       );
-    }
-    // Each grant is stored under its own purpose.
-    const owner = await (
-      await atproto.restore("owner", account.did)
-    ).getTokenInfo();
-    assert.doesNotMatch(owner.scope, /authority=\*/);
-
-    // Restart: a new app instance over the same storage keeps the session.
-    const restarted = await boot(t);
-    const again = await fetch(new URL("/api/session", restarted.origin), {
-      headers: { Cookie: request.cookie() },
-    });
-    assert.deepEqual(await again.json(), { did: account.did });
-    const participant = await restarted.atproto.restore(
-      "participant",
-      account.did,
-    );
-    assert.equal(participant.did, account.did);
-  });
+      assert.equal(participant.did, account.did);
+    },
+  );
 }

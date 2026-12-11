@@ -71,11 +71,13 @@ const doc = (did, handle, pds = "https://pds.test") => ({
 });
 
 test("identity resolves handle to DID and PDS bidirectionally", async () => {
-  const resolve = createIdentity(
-    resolver({
-      handles: { "alice.test": "did:plc:a", "liar.test": "did:plc:a" },
-      docs: { "did:plc:a": doc("did:plc:a", "alice.test") },
-    }),
+  const resolve = withoutDoc(
+    createIdentity(
+      resolver({
+        handles: { "alice.test": "did:plc:a", "liar.test": "did:plc:a" },
+        docs: { "did:plc:a": doc("did:plc:a", "alice.test") },
+      }),
+    ),
   );
   assert.deepEqual(await resolve("@Alice.Test"), {
     did: "did:plc:a",
@@ -92,13 +94,15 @@ test("identity resolves handle to DID and PDS bidirectionally", async () => {
 });
 
 test("identity drops an unverified handle and needs a PDS", async () => {
-  const resolve = createIdentity(
-    resolver({
-      docs: {
-        "did:plc:b": doc("did:plc:b", "claims.test"),
-        "did:plc:c": { id: "did:plc:c", service: [] },
-      },
-    }),
+  const resolve = withoutDoc(
+    createIdentity(
+      resolver({
+        docs: {
+          "did:plc:b": doc("did:plc:b", "claims.test"),
+          "did:plc:c": { id: "did:plc:c", service: [] },
+        },
+      }),
+    ),
   );
   assert.deepEqual(await resolve("did:plc:b"), {
     did: "did:plc:b",
@@ -107,3 +111,11 @@ test("identity drops an unverified handle and needs a PDS", async () => {
   });
   assert.equal(await resolve("did:plc:c"), undefined);
 });
+
+function withoutDoc(resolve) {
+  return async (actor) => {
+    const found = await resolve(actor);
+    if (found) delete found.didDoc;
+    return found;
+  };
+}

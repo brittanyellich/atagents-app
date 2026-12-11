@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRooms, parseRoom } from "../src/rooms.js";
+import { expiringStore } from "../src/store.js";
 
 const OWNER = "did:plc:owner";
 const AGENT = "did:plc:agent";
-const ROOM_A = `at://${OWNER}/space/chat.atagents.room/a`;
-const ROOM_B = `at://${OWNER}/space/chat.atagents.room/b`;
+const ROOM_A = `at:space/${OWNER}/chat.atagents.room/a`;
+const ROOM_B = `at:space/${OWNER}/chat.atagents.room/b`;
 
 // Grants are stored per purpose and DID. The owner holds both an owner
 // setup grant and a participant grant; the agent holds only its own.
@@ -29,13 +30,13 @@ function setup({ agentGrant = true } = {}) {
         });
       return { did: session.did, space };
     },
-    async listMessages(credential, space) {
-      calls.push(["list", credential.did, space]);
-      return { messages: [], space };
+    async listWriters(credential) {
+      calls.push(["list", credential.did, credential.space]);
+      return [];
     },
-    async createMessage(session, space, write) {
-      calls.push(["create", session.did, space, write.rkey]);
-      return { uri: `${space}/${session.did}/${write.rkey}` };
+    async createRecord(session, space, collection, rkey) {
+      calls.push(["create", session.did, space, rkey]);
+      return { cid: "bafy" };
     },
   };
   const restore = async (purpose, did) => {
@@ -44,7 +45,11 @@ function setup({ agentGrant = true } = {}) {
     return session;
   };
   return {
-    rooms: createRooms({ grants: { restore }, spaces }),
+    rooms: createRooms({
+      grants: { restore },
+      spaces,
+      store: (_n, ttl) => expiringStore(ttl),
+    }),
     members,
     calls,
   };
@@ -97,10 +102,14 @@ test("only chat room Space URIs are accepted", () => {
     authority: OWNER,
     skey: "a",
   });
+  assert.equal(
+    parseRoom(`at://${OWNER}/space/chat.atagents.room/a`).uri,
+    ROOM_A,
+  );
   for (const uri of [
-    `at://${OWNER}/space/other.type/a`,
-    `at://${OWNER}/space/chat.atagents.room/a/extra`,
-    `at://nope/space/chat.atagents.room/a`,
+    `at:space/${OWNER}/other.type/a`,
+    `at:space/${OWNER}/chat.atagents.room/a/extra`,
+    `at:space/nope/chat.atagents.room/a`,
     "",
   ])
     assert.throws(() => parseRoom(uri), { code: "InvalidRoom" });

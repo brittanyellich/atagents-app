@@ -114,7 +114,7 @@ export function createAtproto(
           const pds = didDoc.service?.find((s) =>
             s.id.endsWith("#atproto_pds"),
           )?.serviceEndpoint;
-          return { did, handle, pds };
+          return { did, handle, pds, didDoc };
         }
       : createIdentity(new IdResolver({ fetch: oauthFetch })),
     authorize(actor, { purpose, scope, state: appState }) {

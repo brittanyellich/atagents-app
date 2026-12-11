@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createApp } from "../src/app.js";
 import { appOrigin } from "../src/config.js";
 import { clientMetadata } from "../src/oauth.js";
+import { RoomError } from "../src/rooms.js";
 import {
   CLIENT_SCOPE,
   OWNER_SETUP,
@@ -42,14 +43,14 @@ function fakeAtproto({ approver = () => ALICE } = {}) {
   };
 }
 
-async function serve(t, atproto = fakeAtproto()) {
+async function serve(t, atproto = fakeAtproto(), rooms) {
   const origin = "http://127.0.0.1";
-  const server = createApp({ origin, atproto }).listen(0, "127.0.0.1");
+  const server = createApp({ origin, atproto, rooms }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await new Promise((resolve) => server.once("listening", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const jar = new Map();
-  async function request(path, { form, cookie = true, ...init } = {}) {
+  async function request(path, { form, json, cookie = true, ...init } = {}) {
     const response = await fetch(base + path, {
       redirect: "manual",
       ...init,
@@ -57,8 +58,10 @@ async function serve(t, atproto = fakeAtproto()) {
         method: "POST",
         body: new URLSearchParams(form),
       }),
+      ...(json && { method: "POST", body: JSON.stringify(json) }),
       headers: {
-        ...(init.method === "POST" || form ? { Origin: origin } : {}),
+        ...(json && { "Content-Type": "application/json" }),
+        ...(init.method === "POST" || form || json ? { Origin: origin } : {}),
         ...(cookie && jar.size
           ? {
               Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; "),
@@ -218,4 +221,39 @@ test("origin must be canonical HTTPS or loopback HTTP", () => {
   assert.equal(appOrigin("https://atagents.chat"), "https://atagents.chat");
   assert.throws(() => appOrigin("http://atagents.chat"));
   assert.throws(() => appOrigin("https://atagents.chat/path"));
+});
+
+test("room routes act as the signed-in account and map room errors", async (t) => {
+  const calls = [];
+  const rooms = {
+    async list(did) {
+      calls.push(["list", did]);
+      return ["at:space/did:plc:o/chat.atagents.room/a"];
+    },
+    async send(did, room, input) {
+      calls.push(["send", did, room, input.messageId]);
+      throw new RoomError("NotMember", "no");
+    },
+    async history(did, room, options) {
+      calls.push(["history", did, room, options.cursor]);
+      return { room, messages: [] };
+    },
+  };
+  const { request, authorize } = await serve(t, fakeAtproto(), rooms);
+  assert.equal((await request("/api/rooms")).status, 401);
+  await authorize("/signin", { handle: "alice.test" });
+  assert.deepEqual(await (await request("/api/rooms")).json(), {
+    rooms: ["at:space/did:plc:o/chat.atagents.room/a"],
+  });
+  const sent = await request("/api/room/messages", {
+    json: { room: "r", messageId: "m1", text: "hi", did: "did:plc:evil" },
+  });
+  assert.equal(sent.status, 403);
+  assert.equal((await sent.json()).error, "NotMember");
+  await request("/api/room/history?room=r&cursor=");
+  assert.deepEqual(calls, [
+    ["list", ALICE],
+    ["send", ALICE, "r", "m1"],
+    ["history", ALICE, "r", ""],
+  ]);
 });

@@ -1,0 +1,247 @@
+import { P256Keypair } from "@atproto/crypto";
+import {
+  COMMIT_MAC_PROFILE,
+  createSpaceSigHeaders,
+  encapsulate,
+  formatMacRequest,
+  verifyCommitMac,
+} from "@atproto/space";
+import { SPACE_TYPE } from "./scopes.js";
+
+export class SpaceError extends Error {
+  constructor(status, body) {
+    super(
+      body?.message ?? body?.error ?? "Spaces request failed (" + status + ")",
+    );
+    this.status = status;
+    this.error = body?.error;
+  }
+}
+
+async function parse(response) {
+  const text = await response.text();
+  let body;
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    body = {};
+  }
+  if (!response.ok) throw new SpaceError(response.status, body);
+  return body;
+}
+
+function query(params) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params))
+    if (value != null) search.set(key, value);
+  const text = search.toString();
+  return text ? "?" + text : "";
+}
+
+const bytes = (value) => Uint8Array.from(Buffer.from(value.$bytes, "base64"));
+
+// The Spaces protocol (com.atproto.space.*, memberspace policy) as this app
+// uses it. Calls an account makes go through its OAuth session; reads of a
+// room's data use a Space credential the room's authority issues, signed
+// with a fresh P-256 key, against the PDS that hosts each repo.
+export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
+  const hosts = new Map();
+  async function host(did) {
+    if (!hosts.has(did))
+      hosts.set(
+        did,
+        resolve(did).then(
+          (identity) => {
+            if (!identity?.pds)
+              throw new SpaceError(502, { error: "UnknownRepo" });
+            return identity;
+          },
+          (error) => {
+            hosts.delete(did);
+            throw error;
+          },
+        ),
+      );
+    return hosts.get(did);
+  }
+
+  const call = async (session, method, nsid, params, body) =>
+    parse(
+      await session.fetchHandler(
+        "/xrpc/" + nsid + query(params ?? {}),
+        body === undefined
+          ? { method }
+          : {
+              method,
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            },
+      ),
+    );
+
+  async function signed(credential, repo, nsid, params, extra = {}) {
+    const { pds } = await host(repo);
+    const { headers } = await createSpaceSigHeaders({
+      authorization: "Atproto-Space-Credential " + credential.token,
+      audience: repo,
+      keypair: credential.keypair,
+    });
+    return fetchImpl(new URL("/xrpc/" + nsid + query(params), pds), {
+      headers: { ...headers, ...extra },
+      signal: AbortSignal.timeout(15000),
+    });
+  }
+
+  return {
+    async createSpace(session, skey) {
+      const { space } = await call(
+        session,
+        "POST",
+        "com.atproto.space.createSpace",
+        null,
+        {
+          spaceType: SPACE_TYPE,
+          skey,
+          policy: { $type: "com.atproto.memberspace.policy" },
+        },
+      );
+      return space;
+    },
+    putMembers: (session, space, members) =>
+      call(session, "POST", "com.atproto.memberspace.putMembers", null, {
+        space,
+        members,
+      }),
+    removeMembers: (session, space, dids) =>
+      call(session, "POST", "com.atproto.memberspace.removeMembers", null, {
+        space,
+        dids,
+      }),
+    listMembers: (session, space, cursor) =>
+      call(session, "GET", "com.atproto.memberspace.listMembers", {
+        space,
+        cursor,
+      }),
+    putRecord: (session, space, collection, rkey, record) =>
+      call(session, "POST", "com.atproto.space.putRecord", null, {
+        space,
+        repo: session.did,
+        collection,
+        rkey,
+        record,
+      }),
+    createRecord: (session, space, collection, rkey, record) =>
+      call(session, "POST", "com.atproto.space.createRecord", null, {
+        space,
+        repo: session.did,
+        collection,
+        rkey,
+        record,
+      }),
+    getOwnRecord: (session, space, collection, rkey) =>
+      call(session, "GET", "com.atproto.space.getRecord", {
+        space,
+        repo: session.did,
+        collection,
+        rkey,
+      }),
+    listSpaces: (session, cursor) =>
+      call(session, "GET", "com.atproto.space.listSpaces", {
+        spaceType: SPACE_TYPE,
+        cursor,
+      }),
+
+    // A credential for one Space, issued by its authority to this account.
+    // The authority refuses anyone who isn't currently a member.
+    async authorize(session, space, authority) {
+      const { token: delegationToken } = await call(
+        session,
+        "GET",
+        "com.atproto.space.getDelegationToken",
+        { space },
+      );
+      const keypair = await P256Keypair.create();
+      const { pds } = await host(authority);
+      const { credential } = await parse(
+        await fetchImpl(
+          new URL("/xrpc/com.atproto.space.authorizeSpaceSync", pds),
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              space,
+              credentialKey: keypair.did(),
+              delegationToken,
+            }),
+            signal: AbortSignal.timeout(15000),
+          },
+        ),
+      );
+      return { token: credential, keypair, space, authority };
+    },
+
+    async listWriters(credential) {
+      const repos = [];
+      let cursor;
+      do {
+        const page = await parse(
+          await signed(
+            credential,
+            credential.authority,
+            "com.atproto.space.listWriters",
+            { space: credential.space, cursor },
+          ),
+        );
+        repos.push(...page.repos);
+        cursor = page.repos.length ? page.cursor : undefined;
+      } while (cursor);
+      return repos;
+    },
+
+    async listRecords(credential, repo, collection, { cursor, limit } = {}) {
+      return parse(
+        await signed(credential, repo, "com.atproto.space.listRecords", {
+          space: credential.space,
+          repo,
+          collection,
+          cursor,
+          limit,
+        }),
+      );
+    },
+
+    // Operations after `since`, checked against the MAC the repo's host
+    // computes for us with the author's KEM key.
+    async listRepoOps(credential, repo, { since, cursor } = {}) {
+      const { didDoc } = await host(repo);
+      const kem = didDoc?.verificationMethod?.find((method) =>
+        method.id.endsWith("#atproto_kem"),
+      );
+      if (!kem) throw new SpaceError(502, { error: "NoKemKey" });
+      const encapsulation = await encapsulate(
+        "did:key:" + kem.publicKeyMultibase,
+      );
+      const response = await signed(
+        credential,
+        repo,
+        "com.atproto.space.listRepoOps",
+        { space: credential.space, repo, since, cursor, limit: 100 },
+        {
+          "accept-signature": formatMacRequest(
+            COMMIT_MAC_PROFILE,
+            encapsulation.keyShare,
+          ),
+        },
+      );
+      const headers = response.headers;
+      const body = await parse(response);
+      verifyCommitMac(
+        { ...body.commit, data: bytes(body.commit.data) },
+        { ...encapsulation, headers },
+      );
+      if (body.commit.repo !== repo || body.commit.space !== credential.space)
+        throw new SpaceError(502, { error: "WrongCommit" });
+      return body;
+    },
+  };
+}

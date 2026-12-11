@@ -28,6 +28,14 @@ node ../agent-app-kit/local-test-kit/kit.mjs lease atagents m1 # prints credenti
 KIT_DESCRIPTOR=<descriptor> KIT_CREDENTIALS=<credentials> npm run test:kit
 ```
 
+Rooms (M2+) need the current Spaces protocol, so build a disposable vlPDS:
+
+```sh
+sh test/kit/pds/build.sh                       # once; prints the binary path
+~/.cache/atagents-app/pds/vlpds serve --exact --nocapture   # prints ATAGENTS_PDS_READY <url>
+ATAGENTS_PDS=<url> npm run test:kit
+```
+
 ## Records
 
 - `chat.atagents.room` (`self`) — room name and description inside the room's Space

@@ -1,4 +1,5 @@
 import express from "express";
+import { RoomError } from "./rooms.js";
 import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
 import { expiringStore, nonce } from "./store.js";
 
@@ -37,6 +38,7 @@ function cookies(req) {
 export function createApp({
   origin,
   atproto,
+  rooms,
   store = (_name, ttl) => expiringStore(ttl),
 }) {
   const app = express();
@@ -150,6 +152,71 @@ export function createApp({
     res.append("Set-Cookie", cookie("sid", "", 0));
     res.sendStatus(204);
   });
+
+  const ROOM_STATUS = {
+    InvalidRoom: 400,
+    InvalidName: 400,
+    InvalidMessageId: 400,
+    InvalidText: 400,
+    InvalidCursor: 400,
+    GrantRequired: 403,
+    OwnerGrantRequired: 403,
+    NotMember: 403,
+    IdempotencyConflict: 409,
+    Unavailable: 502,
+  };
+  const roomRoute = (handler) => async (req, res) => {
+    try {
+      res.json(await handler(req));
+    } catch (error) {
+      if (!(error instanceof RoomError)) throw error;
+      res
+        .status(ROOM_STATUS[error.code] ?? 400)
+        .json({ error: error.code, message: error.message });
+    }
+  };
+  const text = (value) => (typeof value === "string" ? value : undefined);
+  const json = express.json({ limit: "32kb" });
+
+  if (rooms) {
+    app.get(
+      "/api/rooms",
+      signedIn,
+      roomRoute(async (req) => ({ rooms: await rooms.list(req.did) })),
+    );
+    app.post(
+      "/api/rooms",
+      signedIn,
+      json,
+      roomRoute((req) => rooms.create(req.did, { name: req.body?.name })),
+    );
+    app.get(
+      "/api/room",
+      signedIn,
+      roomRoute((req) => rooms.open(req.did, text(req.query.room))),
+    );
+    app.get(
+      "/api/room/history",
+      signedIn,
+      roomRoute((req) =>
+        rooms.history(req.did, text(req.query.room), {
+          cursor: text(req.query.cursor),
+          pageCursor: text(req.query.pageCursor),
+        }),
+      ),
+    );
+    app.post(
+      "/api/room/messages",
+      signedIn,
+      json,
+      roomRoute((req) =>
+        rooms.send(req.did, text(req.body?.room), {
+          messageId: req.body?.messageId,
+          text: req.body?.text,
+        }),
+      ),
+    );
+  }
 
   app.use((_req, res) => res.sendStatus(404));
   return app;

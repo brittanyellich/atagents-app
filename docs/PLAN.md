@@ -72,11 +72,17 @@ Each item is done when its check passes.
 
 ### M2 — Rooms on Spaces
 
-- [ ] Create room = create private Space + `chat.atagents.room/self`
-- [ ] Open room by Space URI; list rooms the account can access (fallback: open by URI)
-- [ ] Send with message-ID record key and retry/conflict semantics
-- [ ] History merged across authors; `resumeCursor` and `pageCursor`
-- Check: two disposable humans exchange messages; an outsider can't read or post
+- [x] Create room = create private Space (memberspace policy) + `chat.atagents.room/self`, with the owner grant
+- [x] Open room by Space URI (`at:space/<did>/chat.atagents.room/<skey>`; the pre-beta `at://…/space/…` form is canonicalized); list = `listSpaces` (spaces written to or owned) plus rooms opened here
+- [x] Send with message-ID record key: same ID + same text returns the stored CID, same ID + different text is `IdempotencyConflict`
+- [x] History merged across the writers the authority lists (`listWriters`), so records an outsider stages in their own repo never appear; `cursor` (`""` → `resumeCursor`, then only new messages via MAC-verified `listRepoOps`) and `pageCursor` (bounded per-writer scan)
+- [x] Check: `ATAGENTS_PDS=… npm run test:kit` (`test/kit/m2.kit.mjs`): two disposable humans exchange messages, retries are idempotent, page cursors cover every message once, an outsider can't read, open or post, and a member of one room is denied another
+
+The agent-app-kit pins vlPDS 1.3.0 (Nov 5), which predates the Spaces public
+beta methods (`com.atproto.space.createSpace` with a policy,
+`memberspace.putMembers`, `at:space/…` URIs) that Crate serves. M2 onward is
+accepted against current vlPDS built by `test/kit/pds/build.sh`; M1's consent
+check still runs on the kit.
 
 ### M3 — Agents over MCP
 
