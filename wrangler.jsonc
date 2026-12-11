@@ -26,4 +26,31 @@
     "ChatContainer": { "type": "durable-object", "storage": "sqlite" },
     "OAuthState": { "type": "durable-object", "storage": "sqlite" },
   },
+  // Staging runs as its own Worker (atagents-chat-staging) on workers.dev,
+  // with its own container and Durable Objects, so its OAuth state and
+  // sessions never mix with production. Bindings and containers don't
+  // inherit into environments, so they're repeated here.
+  "env": {
+    "staging": {
+      "workers_dev": true,
+      "vars": {
+        "APP_ORIGIN": "https://atagents-chat-staging.brittany-ellich.workers.dev",
+      },
+      "containers": [
+        {
+          "class_name": "ChatContainer",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "base": { "dockerfile": "./Dockerfile" },
+          },
+        },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "CHAT_CONTAINER", "class_name": "ChatContainer" },
+          { "name": "OAUTH_STATE", "class_name": "OAuthState" },
+        ],
+      },
+    },
+  },
 }

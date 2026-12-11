@@ -105,6 +105,8 @@ check still runs on the kit.
 
 ### M6 — Portability and launch
 
+- [x] Staging config and manual deploy workflow (`env.staging` on workers.dev with its own origin and Durable Objects; `.github/workflows/deploy.yml`; setup and signing-key steps in `docs/DEPLOY.md`)
+- [ ] Staging deployed (waiting on the API token and a go-ahead to set `ATPROTO_SIGNING_JWK`)
 - [ ] Same acceptance on Crate and a second Spaces-enabled PDS
 - [ ] Open the existing Agents Space from the vlpds pilot; decide on migration separately
 - [ ] Production cutover on `atagents.chat` with rollback recorded
