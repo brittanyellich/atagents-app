@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { assertTtl } from "./store.js";
 
 // Durable state through the Worker's OAuthState Durable Object.
 export function cloudStore(namespace, ttl, fetcher = fetch) {
+  assertTtl(ttl);
   async function request(method, key, body) {
     if (typeof key !== "string") return;
     const hash = createHash("sha256").update(key).digest("hex");

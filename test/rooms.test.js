@@ -10,7 +10,7 @@ const ROOM_B = `at:space/${OWNER}/chat.atagents.room/b`;
 
 // Grants are stored per purpose and DID. The owner holds both an owner
 // setup grant and a participant grant; the agent holds only its own.
-function setup({ agentGrant = true } = {}) {
+function setup({ agentGrant = true, createError } = {}) {
   const grants = new Map([
     ["owner|" + OWNER, { did: OWNER }],
     ["participant|" + OWNER, { did: OWNER }],
@@ -41,6 +41,14 @@ function setup({ agentGrant = true } = {}) {
     async removeMembers(session, space, dids) {
       calls.push(["remove", session.did, space, dids]);
       for (const did of dids) members.get(space).delete(did);
+    },
+    async createSpace(session, skey) {
+      calls.push(["createSpace", session.did]);
+      if (createError) throw createError;
+      return `at:space/${session.did}/chat.atagents.room/${skey}`;
+    },
+    async putRecord(session, space, collection, rkey) {
+      calls.push(["putRecord", session.did, collection, rkey]);
     },
     async createRecord(session, space, collection, rkey) {
       calls.push(["create", session.did, space, rkey]);
@@ -164,5 +172,60 @@ test("removal is enforced on the member's next request", async () => {
   await assert.rejects(
     rooms.send(AGENT, ROOM_A, { messageId: "m1", text: "hi" }),
     { code: "NotMember" },
+  );
+});
+
+test("creating a room needs both the chat and room setup grants", async () => {
+  const { rooms, calls } = setup();
+  await assert.rejects(rooms.create(AGENT, { name: "Agent room" }), {
+    code: "OwnerGrantRequired",
+  });
+  const created = await rooms.create(OWNER, { name: " Brittanys Room " });
+  assert.equal(created.name, "Brittanys Room");
+  assert.match(
+    created.room,
+    /^at:space\/did:plc:owner\/chat\.atagents\.room\//,
+  );
+  assert.ok((await rooms.list(OWNER)).includes(created.room));
+  assert.deepEqual(calls.slice(0, 2), [
+    ["createSpace", OWNER],
+    ["putRecord", OWNER, "chat.atagents.room", "self"],
+  ]);
+});
+
+test("without the chat grant, creating a room says to connect first", async () => {
+  const { rooms, calls } = setup();
+  const owner = "did:plc:setup-only";
+  const restore = async (purpose, did) =>
+    purpose === "owner" && did === owner ? { did } : undefined;
+  const limited = createRooms({
+    grants: { restore },
+    spaces: {},
+    store: (_n, ttl) => expiringStore(ttl),
+    resolve: async () => undefined,
+  });
+  await assert.rejects(limited.create(owner, { name: "Room" }), {
+    code: "GrantRequired",
+    message: "Connect to chat first.",
+  });
+  assert.deepEqual(calls, []);
+});
+
+test("a PDS refusal is passed on with its message", async () => {
+  const refusal = Object.assign(new Error("this account governs 10 spaces"), {
+    status: 400,
+  });
+  await assert.rejects(
+    setup({ createError: refusal }).rooms.create(OWNER, { name: "Room" }),
+    {
+      code: "PdsRejected",
+      message:
+        "Your PDS didn't create the room: this account governs 10 spaces",
+    },
+  );
+  const outage = Object.assign(new Error("bad gateway"), { status: 502 });
+  await assert.rejects(
+    setup({ createError: outage }).rooms.create(OWNER, { name: "Room" }),
+    { code: "Unavailable" },
   );
 });

@@ -1,6 +1,7 @@
 import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { randomBytes } from "node:crypto";
 import { MESSAGE, ROOM, SPACE_TYPE } from "./scopes.js";
+import { MAX_TTL } from "./store.js";
 
 const MESSAGE_ID = /^[a-z0-9]{1,64}$/;
 const PAGE_SIZE = 16;
@@ -65,6 +66,15 @@ const failed = (error) =>
     cause: error,
   });
 
+// A PDS's own 4xx answer is passed on with its message; anything else is
+// the PDS being unavailable.
+const rejected = (error, what) =>
+  error?.status >= 400 && error.status < 500
+    ? new RoomError("PdsRejected", what + ": " + error.message, {
+        cause: error,
+      })
+    : failed(error);
+
 // Rooms on Spaces. Every read and send goes through admit():
 //  - the caller names one exact room, and only that room is touched;
 //  - the actor's own participant grant is used, never another identity's
@@ -76,7 +86,7 @@ const failed = (error) =>
 const INVITE_TTL = 14 * 86400_000;
 
 export function createRooms({ grants, spaces, store, resolve }) {
-  const known = store("rooms-known", 365 * 86400_000);
+  const known = store("rooms-known", MAX_TTL);
   const invites = store("invites", INVITE_TTL);
   const inbox = store("invite-inbox", INVITE_TTL);
 
@@ -101,7 +111,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
         purpose === "owner" ? "OwnerGrantRequired" : "GrantRequired",
         purpose === "owner"
           ? "Allow room setup for this account first."
-          : "Connect this account to chat before using rooms.",
+          : "Connect to chat first.",
       );
     return session;
   }
@@ -258,15 +268,23 @@ export function createRooms({ grants, spaces, store, resolve }) {
     async create(actor, { name }) {
       if (typeof name !== "string" || !name.trim() || [...name].length > 100)
         throw new RoomError("InvalidName", "Room names are 1–100 characters.");
+      // Both grants first: without the chat grant the new room couldn't
+      // be opened here.
+      await grant("participant", actor);
       const session = await grant("owner", actor);
       const skey = randomBytes(10).toString("hex");
       const createdAt = new Date().toISOString();
-      const uri = await spaces.createSpace(session, skey);
-      await spaces.putRecord(session, uri, ROOM, "self", {
-        $type: ROOM,
-        name: name.trim(),
-        createdAt,
-      });
+      let uri;
+      try {
+        uri = await spaces.createSpace(session, skey);
+        await spaces.putRecord(session, uri, ROOM, "self", {
+          $type: ROOM,
+          name: name.trim(),
+          createdAt,
+        });
+      } catch (error) {
+        throw rejected(error, "Your PDS didn't create the room");
+      }
       await remember(actor, uri);
       return { room: uri, name: name.trim(), createdAt };
     },

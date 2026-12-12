@@ -66,9 +66,20 @@ const approve = async (url) => {
 
 test("a person grants access and creates a room in the browser", async () => {
   alicePage = await signIn("alice.test");
+  const create = alicePage.getByRole("button", { name: "Create room" });
+  await create.waitFor();
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(
+    await alicePage
+      .getByText("Connect to chat and allow room setup above")
+      .isVisible(),
+    true,
+  );
   await alicePage.getByRole("button", { name: "Connect to chat" }).click();
   await alicePage.getByRole("button", { name: "Allow room setup" }).click();
-  await alicePage.getByLabel("New room name").waitFor();
+  await alicePage.waitForFunction(
+    () => !document.querySelector("#create-room button").disabled,
+  );
   assert.equal(
     await alicePage
       .getByRole("button", { name: "Connect to chat" })
