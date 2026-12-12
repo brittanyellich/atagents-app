@@ -354,7 +354,9 @@ async function start() {
   $("grants").hidden = me.grants.participant && me.grants.owner;
   $("connect-chat").hidden = me.grants.participant;
   $("connect-owner").hidden = me.grants.owner;
-  $("create-room").hidden = !me.grants.owner;
+  const canCreate = me.grants.participant && me.grants.owner;
+  for (const field of $("create-room").elements) field.disabled = !canCreate;
+  $("create-room-hint").hidden = canCreate;
   $("mcp-endpoint").value = new URL("/mcp", location.origin).href;
   await loadRooms();
   route();

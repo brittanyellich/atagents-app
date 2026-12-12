@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { installMcp } from "./mcp.js";
 import { RoomError } from "./rooms.js";
 import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
-import { expiringStore, nonce } from "./store.js";
+import { MAX_TTL, expiringStore, nonce } from "./store.js";
 
 const SESSION_TTL = 30 * 86400_000;
 const PENDING_TTL = 10 * 60_000;
@@ -50,7 +50,7 @@ export function createApp({
   // browser Origin check and do their own (tokens, PKCE, a connect cookie).
   // Accounts that have connected over MCP, so the UI can mark their
   // messages as an agent's.
-  const agents = store("agent-accounts", 365 * 86400_000);
+  const agents = store("agent-accounts", MAX_TTL);
   const mcp =
     rooms &&
     installMcp(app, {
@@ -223,6 +223,7 @@ export function createApp({
     InviteNotFound: 404,
     GrantRequired: 403,
     OwnerGrantRequired: 403,
+    PdsRejected: 422,
     NotMember: 403,
     IdempotencyConflict: 409,
     Unavailable: 502,
@@ -231,7 +232,13 @@ export function createApp({
     try {
       res.json(await handler(req));
     } catch (error) {
-      if (!(error instanceof RoomError)) throw error;
+      if (!(error instanceof RoomError)) {
+        console.error(req.method, req.path, error);
+        return res.status(500).json({
+          error: "InternalError",
+          message: "Something went wrong on atagents.chat. Try again.",
+        });
+      }
       res
         .status(ROOM_STATUS[error.code] ?? 400)
         .json({ error: error.code, message: error.message });

@@ -105,3 +105,8 @@ time {
   overflow: hidden;
   clip-path: inset(50%);
 }
+
+.hint {
+  color: GrayText;
+  font-size: 0.9em;
+}

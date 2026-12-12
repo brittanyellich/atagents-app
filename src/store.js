@@ -1,8 +1,19 @@
 import { randomBytes } from "node:crypto";
 
+// The OAuthState Durable Object refuses entries that expire more than 101
+// days out, so no store may ask for longer. The in-memory store enforces the
+// same limit so tests catch an over-long TTL before production does.
+export const MAX_TTL = 100 * 86400_000;
+
+export function assertTtl(ttl) {
+  if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > MAX_TTL)
+    throw new RangeError("Store TTLs must be between 1 ms and 100 days.");
+}
+
 export const nonce = () => randomBytes(32).toString("base64url");
 
 export function expiringStore(ttl, max = 4096) {
+  assertTtl(ttl);
   const entries = new Map();
   const store = {
     set(key, value) {

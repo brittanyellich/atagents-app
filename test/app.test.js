@@ -257,3 +257,37 @@ test("room routes act as the signed-in account and map room errors", async (t) =
     ["history", ALICE, "r", ""],
   ]);
 });
+
+test("room errors reach the browser with a message, never a bare 500", async (t) => {
+  let failure;
+  const rooms = {
+    async create() {
+      throw failure;
+    },
+  };
+  const { request, authorize } = await serve(t, fakeAtproto(), rooms);
+  await authorize("/signin", { handle: "alice.test" });
+  const create = () => request("/api/rooms", { json: { name: "Room" } });
+
+  failure = new RoomError("GrantRequired", "Connect to chat first.");
+  let response = await create();
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), {
+    error: "GrantRequired",
+    message: "Connect to chat first.",
+  });
+
+  failure = new RoomError("PdsRejected", "Your PDS didn't create the room: no");
+  response = await create();
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).message, failure.message);
+
+  failure = new Error("Session storage unavailable.");
+  t.mock.method(console, "error", () => {});
+  response = await create();
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), {
+    error: "InternalError",
+    message: "Something went wrong on atagents.chat. Try again.",
+  });
+});
