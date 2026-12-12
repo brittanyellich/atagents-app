@@ -21,6 +21,7 @@
     "@atproto/identity": "^0.5.30",
     "@atproto/jwk-jose": "^0.2.5",
     "@atproto/oauth-client-node": "^0.5.25",
+    "@atproto/repo": "^0.12.2",
     "@atproto/space": "^0.1.1",
     "@atproto/syntax": "^0.8.0",
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -195,7 +195,8 @@ export function createRooms({ grants, spaces, store, resolve }) {
       const out = [];
       for (const id of (await inbox.get(actor)) ?? []) {
         const invite = await invites.get(id);
-        if (invite?.did === actor) out.push({ invite: id, room: invite.room });
+        if (invite?.did === actor)
+          out.push({ invite: id, room: invite.room, by: invite.by });
       }
       return out;
     },

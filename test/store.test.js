@@ -22,7 +22,7 @@ test("every store the app uses fits the Durable Object's TTL limit", () => {
     rooms: createRooms({ grants: atproto, spaces: {}, store, resolve() {} }),
     store,
   });
-  for (const name of ["rooms-known", "agent-accounts", "pds-sessions"])
+  for (const name of ["rooms-known", "agents-of", "pds-sessions"])
     assert.ok(ttls.has(name), name);
   for (const [name, ttl] of ttls)
     assert.ok(ttl > 0 && ttl <= MAX_TTL, name + " TTL " + ttl);

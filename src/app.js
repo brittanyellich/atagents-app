@@ -1,6 +1,7 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { installMcp } from "./mcp.js";
+import { isValidDid } from "@atproto/syntax";
 import { RoomError } from "./rooms.js";
 import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
 import { MAX_TTL, expiringStore, nonce } from "./store.js";
@@ -35,6 +36,7 @@ export function createApp({
   atproto,
   rooms,
   store = (_name, ttl) => expiringStore(ttl),
+  identity,
 }) {
   const app = express();
   const secure = origin.startsWith("https:");
@@ -43,14 +45,39 @@ export function createApp({
   const cookie = (name, value, maxAge) =>
     `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 
+  // Only verified handles, and only confirmed agents carry `agent`.
+  async function describe(did) {
+    const [account, profile, binding] = await Promise.all([
+      atproto.resolve(did).catch(() => undefined),
+      identity?.profile(did).catch(() => null),
+      identity?.agentOf(did).catch(() => null),
+    ]);
+    const principals =
+      binding &&
+      (await Promise.all(
+        binding.principals.map(async (p) => ({
+          did: p.did,
+          handle: p.handle,
+          avatar: Boolean((await identity.profile(p.did))?.avatar),
+        })),
+      ));
+    return {
+      did,
+      handle: account?.handle,
+      displayName: profile?.displayName,
+      avatar: Boolean(profile?.avatar),
+      agent: principals ? { principals } : null,
+    };
+  }
+
   app.disable("x-powered-by");
   app.set("trust proxy", secure);
 
   // MCP clients aren't browsers: their OAuth and /mcp routes come before the
   // browser Origin check and do their own (tokens, PKCE, a connect cookie).
-  // Accounts that have connected over MCP, so the UI can mark their
-  // messages as an agent's.
-  const agents = store("agent-accounts", MAX_TTL);
+  // Agent accounts that connected over MCP, filed under each principal their
+  // ident.link binding confirms, for the Agents page.
+  const agentsOf = store("agents-of", MAX_TTL);
   const mcp =
     rooms &&
     installMcp(app, {
@@ -58,7 +85,14 @@ export function createApp({
       atproto,
       rooms,
       store,
-      onConnect: (did) => agents.set(did, true),
+      onConnect: async (did) => {
+        const binding = await identity?.agentOf(did);
+        for (const { did: principal } of binding?.principals ?? []) {
+          const known = (await agentsOf.get(principal)) ?? [];
+          if (!known.includes(did))
+            await agentsOf.set(principal, [...known, did].slice(-50));
+        }
+      },
     });
 
   app.use((_req, res, next) => {
@@ -178,10 +212,8 @@ export function createApp({
           .then((s) => s?.did === req.did)
           .catch(() => false),
       );
-    const account = await atproto.resolve(req.did).catch(() => undefined);
     res.json({
-      did: req.did,
-      handle: account?.handle,
+      ...(await describe(req.did)),
       grants: {
         owner: await has("owner"),
         participant: await has("participant"),
@@ -194,14 +226,32 @@ export function createApp({
       .split(",")
       .filter(Boolean)
       .slice(0, 50);
-    const accounts = await Promise.all(
-      dids.map(async (did) => ({
-        did,
-        handle: (await atproto.resolve(did).catch(() => undefined))?.handle,
-        agent: Boolean(await agents.get(did)),
-      })),
-    );
-    res.json({ accounts });
+    res.json({ accounts: await Promise.all(dids.map(describe)) });
+  });
+
+  app.get("/api/agents", signedIn, async (req, res) => {
+    const known = (await agentsOf.get(req.did)) ?? [];
+    const accounts = await Promise.all(known.map(describe));
+    // Re-check the binding: a removed endorsement drops the agent here too.
+    res.json({
+      agents: accounts.filter((account) =>
+        account.agent?.principals.some((p) => p.did === req.did),
+      ),
+    });
+  });
+
+  app.get("/api/avatar", signedIn, async (req, res) => {
+    const did = String(req.query.did ?? "");
+    const image =
+      isValidDid(did) && (await identity?.avatar(did).catch(() => undefined));
+    if (!image) return res.sendStatus(404);
+    res
+      .set({
+        "Content-Type": image.type,
+        "Cache-Control": "private, max-age=900",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      })
+      .send(Buffer.from(image.body));
   });
 
   app.post("/signout", async (req, res) => {

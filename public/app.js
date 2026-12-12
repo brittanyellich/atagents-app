@@ -2,34 +2,88 @@ import { escapeHtml, renderMarkdown } from "/markdown.js";
 
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 3000;
+const GROUP_MS = 5 * 60_000;
 
 class ApiError extends Error {
   constructor(status, body) {
-    super(body?.message ?? body?.error ?? "Request failed (" + status + ")");
+    super(body?.message ?? "Something went wrong on the server. Try again.");
     this.status = status;
     this.code = body?.error;
   }
 }
 
 async function api(path, body) {
-  const response = await fetch(
-    path,
-    body === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        },
-  );
+  let response;
+  try {
+    response = await fetch(
+      path,
+      body === undefined
+        ? {}
+        : {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          },
+    );
+  } catch {
+    throw new ApiError(undefined, {
+      message: "Couldn't reach atagents.chat. Check your connection.",
+    });
+  }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new ApiError(response.status, data);
+  if (!response.ok) {
+    if (response.status === 401 && me) showBanner("session");
+    throw new ApiError(response.status, data);
+  }
   return data;
 }
 
 function showError(error) {
   $("error").textContent = error ? error.message : "";
 }
+
+// --- Banners (top of the app, above the three columns) ---------------------
+
+const BANNERS = {
+  session: {
+    title: "Session expired.",
+    text: "Sign in again to keep chatting.",
+    action: "Sign in again",
+    icon: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+    run: () => (location.href = "/"),
+  },
+  pds: {
+    danger: true,
+    title: "Your PDS isn't responding.",
+    text: "Messages will send once it's back. We'll keep checking.",
+    action: "Try now",
+    icon: "M12 9v4m0 4h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
+    run: () => poll(),
+  },
+};
+let banner;
+function showBanner(kind) {
+  if (banner === "session") return;
+  banner = kind;
+  const spec = BANNERS[kind];
+  const el = $("banner");
+  el.hidden = !spec;
+  if (!spec) return;
+  el.classList.toggle("danger", Boolean(spec.danger));
+  $("banner-icon").setAttribute("d", spec.icon);
+  $("banner-title").textContent = spec.title;
+  $("banner-text").textContent = spec.text;
+  $("banner-action").textContent = spec.action;
+  $("banner-action").onclick = spec.run;
+}
+function clearBanner(kind) {
+  if (banner === kind) {
+    banner = undefined;
+    $("banner").hidden = true;
+  }
+}
+
+// --- Accounts, avatars and the Agent tag -------------------------------------
 
 let me;
 const accounts = new Map();
@@ -43,7 +97,190 @@ async function learn(dids) {
   for (const account of found) accounts.set(account.did, account);
 }
 
+const nameOf = (did) => {
+  const handle = accounts.get(did)?.handle;
+  return handle ? "@" + handle : did;
+};
+const handleOf = (did) => accounts.get(did)?.handle ?? did;
+
+const ROBOT =
+  '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v3M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm3 5h.01M15 13h.01M10 16.5h4"/></svg>';
+
+// Circles for people, squircles for confirmed agents. Real avatars come
+// through /api/avatar so the page never loads a remote image.
+function avatar(did, { small = false } = {}) {
+  const account = accounts.get(did);
+  const span = document.createElement("span");
+  span.className =
+    "avatar" + (account?.agent ? " agent" : "") + (small ? " small" : "");
+  span.setAttribute("aria-hidden", "true");
+  const fallback = () => {
+    if (account?.agent) span.innerHTML = ROBOT;
+    else span.textContent = (account?.handle ?? "?").charAt(0).toUpperCase();
+  };
+  if (account?.avatar) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = "/api/avatar?did=" + encodeURIComponent(did);
+    img.onerror = () => {
+      img.remove();
+      fallback();
+    };
+    span.append(img);
+  } else fallback();
+  return span;
+}
+
+let popoverIds = 0;
+// The "Agent" tag reads as "(Agent)" and opens an "Agent of" popover listing
+// each principal whose ident.link endorsement checked out.
+function agentTag(did) {
+  const account = accounts.get(did);
+  if (!account?.agent) return document.createTextNode("");
+  const id = "agent-of-" + ++popoverIds;
+  const wrap = document.createElement("span");
+  wrap.className = "agent-wrap";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "agent-tag";
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-controls", id);
+  button.setAttribute("aria-describedby", id);
+  button.innerHTML =
+    '<span class="visually-hidden">(</span>Agent<span class="visually-hidden">)</span>';
+  const pop = document.createElement("div");
+  pop.className = "agent-of";
+  pop.id = id;
+  pop.setAttribute("role", "group");
+  pop.setAttribute("aria-label", "Agent of");
+  pop.hidden = true;
+  const list = document.createElement("ul");
+  for (const principal of account.agent.principals) {
+    accounts.set(principal.did, {
+      ...accounts.get(principal.did),
+      ...principal,
+      agent: accounts.get(principal.did)?.agent ?? null,
+    });
+    const li = document.createElement("li");
+    li.append(avatar(principal.did, { small: true }));
+    const label = principal.handle ? "@" + principal.handle : principal.did;
+    const a = document.createElement("a");
+    a.href =
+      "https://bsky.app/profile/" +
+      encodeURIComponent(principal.handle ?? principal.did);
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = label;
+    li.append(a);
+    list.append(li);
+  }
+  const heading = document.createElement("p");
+  heading.textContent = "Agent of";
+  pop.append(heading, list);
+  wrap.append(button, pop);
+  return wrap;
+}
+
+function setPopover(wrap, open) {
+  const button = wrap.querySelector(".agent-tag");
+  const pop = wrap.querySelector(".agent-of");
+  if (!button || !pop) return;
+  pop.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  if (open) {
+    pop.classList.remove("flip");
+    if (pop.getBoundingClientRect().right > innerWidth - 8)
+      pop.classList.add("flip");
+  }
+}
+const closeAllPopovers = (except) => {
+  for (const wrap of document.querySelectorAll(".agent-wrap"))
+    if (wrap !== except) setPopover(wrap, false);
+};
+document.addEventListener("pointerover", (event) => {
+  const wrap = event.target.closest?.(".agent-wrap");
+  if (wrap && event.pointerType !== "touch") setPopover(wrap, true);
+});
+document.addEventListener("pointerout", (event) => {
+  if (event.pointerType === "touch") return;
+  const wrap = event.target.closest?.(".agent-wrap");
+  if (wrap && !wrap.contains(event.relatedTarget)) {
+    if (!wrap.contains(document.activeElement)) setPopover(wrap, false);
+  }
+});
+document.addEventListener("focusin", (event) => {
+  const wrap = event.target.closest?.(".agent-wrap");
+  closeAllPopovers(wrap);
+  if (wrap && event.target.matches(".agent-tag")) setPopover(wrap, true);
+});
+document.addEventListener("focusout", (event) => {
+  const wrap = event.target.closest?.(".agent-wrap");
+  if (wrap && !wrap.contains(event.relatedTarget)) setPopover(wrap, false);
+});
+document.addEventListener("click", (event) => {
+  const tag = event.target.closest?.(".agent-tag");
+  if (tag) {
+    const wrap = tag.closest(".agent-wrap");
+    setPopover(wrap, tag.getAttribute("aria-expanded") !== "true");
+    closeAllPopovers(wrap);
+    return;
+  }
+  if (!event.target.closest?.(".agent-of")) closeAllPopovers();
+});
+// Escape closes an open popover before any drawer around it.
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Escape") return;
+    const open = document.querySelector(".agent-of:not([hidden])");
+    if (open) {
+      event.stopPropagation();
+      const wrap = open.closest(".agent-wrap");
+      setPopover(wrap, false);
+      wrap.querySelector(".agent-tag").focus();
+      return;
+    }
+    if (openDrawer) {
+      event.stopPropagation();
+      closeDrawer();
+    }
+  },
+  true,
+);
+
+// --- Mobile drawers ----------------------------------------------------------
+
+let openDrawer, drawerOpener;
+function setDrawer(id, opener) {
+  closeDrawer({ restore: false });
+  const drawer = $(id);
+  drawer.dataset.open = "true";
+  openDrawer = drawer;
+  drawerOpener = opener;
+  opener?.setAttribute("aria-expanded", "true");
+  document.querySelector(".scrim").hidden = false;
+  drawer.querySelector("[data-close-drawer]")?.focus();
+}
+function closeDrawer({ restore = true } = {}) {
+  if (!openDrawer) return;
+  openDrawer.dataset.open = "false";
+  document.querySelector(".scrim").hidden = true;
+  drawerOpener?.setAttribute("aria-expanded", "false");
+  if (restore) drawerOpener?.focus();
+  openDrawer = drawerOpener = undefined;
+}
+for (const button of document.querySelectorAll("[data-drawer]"))
+  button.addEventListener("click", () =>
+    setDrawer(button.dataset.drawer, button),
+  );
+for (const button of document.querySelectorAll("[data-close-drawer]"))
+  button.addEventListener("click", () => closeDrawer());
+
 // --- Rooms list and invitations -----------------------------------------
+
+const roomNames = new Map();
+const roomLabel = (uri) => roomNames.get(uri) ?? uri.split("/").pop();
 
 async function loadRooms() {
   const list = $("rooms");
@@ -54,118 +291,268 @@ async function loadRooms() {
         const li = document.createElement("li");
         const a = document.createElement("a");
         a.href = "#room=" + encodeURIComponent(uri);
-        a.textContent = roomNames.get(uri) ?? uri.split("/").pop();
+        a.textContent = roomLabel(uri);
         a.dataset.room = uri;
         if (current?.uri === uri) a.setAttribute("aria-current", "page");
         li.append(a);
         return li;
       }),
     );
+    $("rooms-empty").hidden = rooms.length > 0;
   } catch (error) {
-    if (error.code !== "GrantRequired") showError(error);
+    if (error.code === "GrantRequired") $("rooms-empty").hidden = false;
+    else showError(error);
   }
   try {
     const { invitations } = await api("/api/invitations");
-    $("invitations-section").hidden = !invitations.length;
+    await learn(invitations.map((i) => i.by).filter(Boolean)).catch(() => {});
+    $("invitations-empty").hidden = invitations.length > 0;
     $("invitations").replaceChildren(
-      ...invitations.map(({ invite, room }) => {
+      ...invitations.map(({ invite, room, by }) => {
         const li = document.createElement("li");
-        li.textContent = room.split("/")[1] + " invited you ";
+        const text = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = roomNames.has(room)
+          ? "# " + roomNames.get(room)
+          : "Room invitation";
+        const from = document.createElement("span");
+        from.className = "muted";
+        from.textContent = "from " + nameOf(by ?? room.split("/")[1]);
+        text.append(title, from);
         const button = document.createElement("button");
-        button.textContent = "Accept invitation";
+        button.type = "button";
+        button.className = "button primary small block";
+        button.textContent = "Accept";
+        button.setAttribute(
+          "aria-label",
+          "Accept invitation from " + nameOf(by ?? room.split("/")[1]),
+        );
+        const status = document.createElement("p");
+        status.className = "field-error";
+        status.setAttribute("role", "alert");
         button.onclick = async () => {
           try {
             const joined = await api("/api/invitations/accept", { invite });
             location.hash = "#room=" + encodeURIComponent(joined.room);
             await loadRooms();
           } catch (error) {
-            showError(error);
+            status.textContent = error.message;
           }
         };
-        li.append(button);
+        li.append(text, button, status);
         return li;
       }),
     );
   } catch {}
 }
 
-const roomNames = new Map();
-
 // --- One open room ----------------------------------------------------------
 
 let current;
 
+function sendState(li, kind, text, retry) {
+  li.querySelector(".send-state")?.remove();
+  if (!kind) return;
+  const p = document.createElement("p");
+  p.className = "send-state " + kind;
+  if (kind === "failed") {
+    p.innerHTML =
+      '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 8v4m0 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>';
+  }
+  if (kind === "sent") {
+    p.innerHTML =
+      '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>';
+  }
+  p.append(text);
+  if (retry) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button small danger";
+    button.textContent = "Retry";
+    button.onclick = retry;
+    p.append(" ", button);
+  }
+  li.append(p);
+}
+
 function messageItem(message, { pending = false } = {}) {
   const account = accounts.get(message.authorDid);
   const li = document.createElement("li");
+  li.className = "message";
   li.dataset.author = message.authorDid;
   li.dataset.messageId = message.messageId;
+  if (message.createdAt) li.dataset.at = Date.parse(message.createdAt);
   if (pending) li.classList.add("pending");
-  const who = account?.handle ?? message.authorDid;
-  const kind = account?.agent ? "agent" : "person";
-  li.innerHTML =
-    `<span class="author">${escapeHtml(who)}</span>` +
-    `<span class="badge ${kind}">${kind === "agent" ? "Agent" : "Person"}</span>` +
-    (message.createdAt
-      ? `<time datetime="${escapeHtml(message.createdAt)}">${escapeHtml(
-          new Date(message.createdAt).toLocaleTimeString(),
-        )}</time>`
-      : "") +
-    `<div class="body">${renderMarkdown(message.text ?? "")}</div>`;
+  li.append(avatar(message.authorDid));
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const author = document.createElement("span");
+  author.className = "author";
+  author.textContent = nameOf(message.authorDid);
+  meta.append(author, agentTag(message.authorDid));
+  if (message.createdAt) {
+    const time = document.createElement("time");
+    time.dateTime = message.createdAt;
+    time.textContent = new Date(message.createdAt).toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    meta.append(time);
+  }
+  if (account?.agent && account.displayName) author.title = account.displayName;
+  const body = document.createElement("div");
+  body.className = "body";
+  body.innerHTML = renderMarkdown(message.text ?? "");
+  li.append(meta, body);
   return li;
 }
+
+// Consecutive messages from one author within a few minutes share a header.
+function group(li) {
+  const prev = li.previousElementSibling;
+  li.classList.toggle(
+    "continued",
+    Boolean(
+      prev &&
+      prev.dataset.author === li.dataset.author &&
+      !prev.classList.contains("pending") &&
+      !li.classList.contains("pending") &&
+      Math.abs((li.dataset.at ?? 0) - (prev.dataset.at ?? 0)) < GROUP_MS,
+    ),
+  );
+}
+
+const keyOf = (author, id) => author + "/" + id;
+const findItem = (author, id) =>
+  $("messages").querySelector(
+    `li[data-author="${CSS.escape(author)}"][data-message-id="${CSS.escape(id)}"]`,
+  );
+
+function nearBottom() {
+  const list = $("messages");
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+}
+function toBottom() {
+  $("messages").scrollTop = $("messages").scrollHeight;
+  current && (current.unseen = 0);
+  $("new-messages").hidden = true;
+}
+$("new-messages").onclick = toBottom;
+$("messages").addEventListener("scroll", () => {
+  if (nearBottom()) {
+    current && (current.unseen = 0);
+    $("new-messages").hidden = true;
+  }
+});
 
 async function append(messages) {
   if (!messages.length) return;
   await learn(messages.map((m) => m.authorDid));
   const list = $("messages");
-  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  const atBottom = nearBottom();
+  let fresh = 0;
   for (const message of messages) {
-    const key = message.authorDid + "/" + message.messageId;
+    const key = keyOf(message.authorDid, message.messageId);
     if (current.seen.has(key)) {
-      list
-        .querySelector(
-          `li[data-author="${CSS.escape(message.authorDid)}"][data-message-id="${CSS.escape(message.messageId)}"]`,
-        )
-        ?.replaceWith(messageItem(message));
+      const old = findItem(message.authorDid, message.messageId);
+      if (!old) continue;
+      const item = messageItem(message);
+      old.replaceWith(item);
+      group(item);
+      if (old.classList.contains("pending")) {
+        sendState(item, "sent", "Sent");
+        setTimeout(() => sendState(item), 2000);
+        // A pending message sat at the end; move it after the polled ones.
+        list.append(item);
+        group(item);
+      }
       continue;
     }
     current.seen.add(key);
-    list.append(messageItem(message));
+    const item = messageItem(message);
+    const firstPending = list.querySelector(":scope > li.pending");
+    list.insertBefore(item, firstPending);
+    group(item);
+    if (firstPending) group(firstPending);
+    fresh++;
   }
-  if (atBottom) list.scrollTop = list.scrollHeight;
+  $("no-messages").hidden = list.children.length > 0;
+  if (atBottom) toBottom();
+  else if (fresh) {
+    current.unseen = (current.unseen ?? 0) + fresh;
+    const pill = $("new-messages");
+    pill.textContent =
+      current.unseen +
+      (current.unseen === 1 ? " new message" : " new messages") +
+      " ↓";
+    pill.hidden = false;
+  }
+}
+
+function showRoomShell(title) {
+  $("no-room").hidden = true;
+  $("room").hidden = false;
+  $("room-name").textContent = title;
+  $("room-bar-title").textContent = "# " + title;
+}
+
+function membersPlaceholder(text) {
+  $("manage").hidden = true;
+  $("members-note").hidden = false;
+  $("members-note").textContent = text;
+  for (const el of document.querySelectorAll(".members-count"))
+    el.textContent = "";
+  $("room-counts").textContent = "";
 }
 
 async function openRoom(uri) {
   stopPolling();
   showError();
-  $("agents").hidden = true;
-  $("room").hidden = false;
+  showPage("rooms");
+  closeDrawer({ restore: false });
+  const name = roomNames.get(uri) ?? "Room";
+  showRoomShell(name);
   $("messages").replaceChildren();
-  $("send-status").textContent = "";
-  current = { uri, seen: new Set(), resume: undefined };
+  $("no-messages").hidden = true;
+  $("new-messages").hidden = true;
+  $("text").placeholder = "Message # " + name;
+  membersPlaceholder("Loading members…");
+  current = { uri, seen: new Set(), resume: undefined, unseen: 0 };
+  highlightRoom();
   try {
     const room = await api("/api/room?room=" + encodeURIComponent(uri));
     current.uri = room.room;
+    current.owner = room.authority;
     roomNames.set(room.room, room.name);
-    $("room-name").textContent = room.name ?? "Room";
+    showRoomShell(room.name ?? "Room");
+    $("text").placeholder = "Message # " + (room.name ?? "room");
     $("room-uri").textContent = room.room;
-    $("manage").hidden = room.authority !== me.did;
     if (room.authority === me.did) loadMembers();
+    else
+      membersPlaceholder(
+        "Only the room's owner can see and manage the member list.",
+      );
     const history = await api(
       "/api/room/history?cursor=&room=" + encodeURIComponent(current.uri),
     );
     current.resume = history.resumeCursor;
     await append(history.messages);
-    $("messages").scrollTop = $("messages").scrollHeight;
+    $("no-messages").hidden = $("messages").children.length > 0;
+    toBottom();
     loadRooms();
     startPolling();
   } catch (error) {
-    $("room-name").textContent = "Room unavailable";
+    showRoomShell("Room unavailable");
     $("room-uri").textContent = uri;
-    $("manage").hidden = true;
+    membersPlaceholder("Open a room to see who's in it.");
     showError(error);
   }
+}
+
+function highlightRoom() {
+  for (const a of $("rooms").querySelectorAll("a"))
+    if (a.dataset.room === current?.uri) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
 }
 
 async function poll() {
@@ -178,11 +565,14 @@ async function poll() {
         "&cursor=" +
         encodeURIComponent(room.resume),
     );
+    clearBanner("pds");
     if (room !== current) return;
     room.resume = next.resumeCursor;
     await append(next.messages);
   } catch (error) {
-    if (room === current && error.status === 403) {
+    if (room !== current) return;
+    if (error.code === "Unavailable") showBanner("pds");
+    if (error.status === 403) {
       stopPolling();
       showError(error);
     }
@@ -205,30 +595,40 @@ const newId = () =>
     (b % 36).toString(36),
   ).join("");
 
-// A failed send keeps its messageId; retrying resends the same ID and text,
+// Pending messages sit at the end of the log until the poll returns them. A
+// failed send keeps its messageId; retrying resends the same ID and text,
 // which the server treats as the same message.
 async function send(draft) {
-  const status = $("send-status");
-  status.textContent = "Sending…";
+  const room = current;
+  let item = findItem(me.did, draft.messageId);
+  if (!item) {
+    item = messageItem(
+      { authorDid: me.did, messageId: draft.messageId, text: draft.text },
+      { pending: true },
+    );
+    room.seen.add(keyOf(me.did, draft.messageId));
+    $("messages").append(item);
+    $("no-messages").hidden = true;
+    toBottom();
+  }
+  sendState(item, "sending", "Sending…");
   try {
     await api("/api/room/messages", {
-      room: current.uri,
+      room: room.uri,
       messageId: draft.messageId,
       text: draft.text,
     });
-    status.textContent = "";
-    current.draft = undefined;
-    await poll();
+    if (room === current) await poll();
   } catch (error) {
-    current.draft = draft;
-    status.textContent = "Not sent: " + error.message + " ";
-    if (error.status >= 500 || error.status === undefined) {
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.textContent = "Retry";
-      retry.onclick = () => send(draft);
-      status.append(retry);
-    }
+    if (error.code === "Unavailable") showBanner("pds");
+    const retryable = error.status === undefined || error.status >= 500;
+    sendState(
+      item,
+      "failed",
+      "Not sent: " + error.message,
+      retryable ? () => send(draft) : undefined,
+    );
+    if (room === current) toBottom();
   }
 }
 
@@ -240,7 +640,7 @@ $("composer").addEventListener("submit", (event) => {
   send({ messageId: newId(), text });
 });
 $("text").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     $("composer").requestSubmit();
   }
@@ -249,29 +649,55 @@ $("text").addEventListener("keydown", (event) => {
 // --- Owner tools ------------------------------------------------------------
 
 async function loadMembers() {
+  const room = current;
   try {
-    const { members } = await api(
-      "/api/room/members?room=" + encodeURIComponent(current.uri),
-    );
+    const listed = (
+      await api("/api/room/members?room=" + encodeURIComponent(room.uri))
+    ).members;
+    // The authority owns the Space; list it first even if the PDS doesn't.
+    const members = [room.owner, ...listed.filter((d) => d !== room.owner)];
     await learn(members);
+    if (room !== current) return;
+    const agents = members.filter((did) => accounts.get(did)?.agent).length;
+    const people = members.length - agents;
+    $("room-counts").textContent =
+      `${people} ${people === 1 ? "person" : "people"} · ${agents} ${agents === 1 ? "agent" : "agents"}`;
+    for (const el of document.querySelectorAll(".members-count"))
+      el.textContent = " · " + members.length;
+    $("members-note").hidden = true;
+    $("manage").hidden = false;
     $("members").replaceChildren(
       ...members.map((did) => {
+        const agent = Boolean(accounts.get(did)?.agent);
         const li = document.createElement("li");
-        li.textContent = (accounts.get(did)?.handle ?? did) + " ";
+        const who = document.createElement("div");
+        who.className = "who";
+        const line = document.createElement("span");
+        line.className = "meta";
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = nameOf(did);
+        line.append(name, agentTag(did));
+        const role = document.createElement("span");
+        role.className = "role" + (agent ? " agent" : "");
+        role.textContent =
+          (did === room.owner ? "Owner" : "Member") +
+          " · " +
+          (agent ? "Agent" : "Person");
+        who.append(line, role);
+        li.append(who);
         if (did !== me.did) {
           const button = document.createElement("button");
           button.type = "button";
+          button.className = "button small";
           button.textContent = "Remove";
-          button.setAttribute(
-            "aria-label",
-            "Remove " + (accounts.get(did)?.handle ?? did),
-          );
+          button.setAttribute("aria-label", "Remove " + handleOf(did));
           button.onclick = async () => {
             try {
-              await api("/api/room/members/remove", { room: current.uri, did });
+              await api("/api/room/members/remove", { room: room.uri, did });
               loadMembers();
             } catch (error) {
-              showError(error);
+              setInviteStatus(error.message, true);
             }
           };
           li.append(button);
@@ -280,42 +706,48 @@ async function loadMembers() {
       }),
     );
   } catch (error) {
-    showError(error);
+    if (room === current) membersPlaceholder(error.message);
   }
 }
 
-$("manage").addEventListener("toggle", () => {
-  if ($("manage").open) loadMembers();
-});
+function setInviteStatus(text, failed = false) {
+  const status = $("invite-status");
+  status.textContent = text;
+  status.classList.toggle("failed", failed);
+  $("invitee").setAttribute("aria-invalid", String(failed));
+}
 
 $("invite").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = event.target.elements.invitee;
+  setInviteStatus("");
   try {
     const sent = await api("/api/room/invites", {
       room: current.uri,
-      invitee: input.value,
+      invitee: input.value.trim().replace(/^@/, ""),
     });
-    $("invite-status").textContent =
+    setInviteStatus(
       "Invited " +
-      (sent.handle ?? sent.did) +
-      ". They accept from their own account.";
+        (sent.handle ?? sent.did) +
+        ". They accept from their own account.",
+    );
     input.value = "";
   } catch (error) {
-    $("invite-status").textContent = error.message;
+    setInviteStatus(error.message, true);
   }
 });
 
 $("create-room").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = event.target.elements.name;
+  $("create-room-error").textContent = "";
   try {
     const room = await api("/api/rooms", { name: input.value });
     roomNames.set(room.room, room.name);
     input.value = "";
     location.hash = "#room=" + encodeURIComponent(room.room);
   } catch (error) {
-    showError(error);
+    $("create-room-error").textContent = error.message;
   }
 });
 
@@ -325,17 +757,100 @@ $("open-room").addEventListener("submit", (event) => {
     "#room=" + encodeURIComponent(event.target.elements.room.value.trim());
 });
 
+// --- Agents page --------------------------------------------------------------
+
+$("copy-endpoint").addEventListener("click", async () => {
+  const input = $("mcp-endpoint");
+  try {
+    await navigator.clipboard.writeText(input.value);
+    $("copy-status").textContent = "Copied";
+  } catch {
+    input.select();
+    $("copy-status").textContent = "Press Ctrl+C or ⌘C to copy.";
+  }
+});
+
+async function loadAgents() {
+  try {
+    const { agents } = await api("/api/agents");
+    for (const account of agents) accounts.set(account.did, account);
+    $("my-agents-empty").hidden = agents.length > 0;
+    $("my-agents").replaceChildren(
+      ...agents.map(({ did, displayName }) => {
+        const li = document.createElement("li");
+        const who = document.createElement("div");
+        who.className = "who";
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = nameOf(did);
+        who.append(name);
+        if (displayName) {
+          const sub = document.createElement("span");
+          sub.className = "muted small";
+          sub.textContent = displayName;
+          who.append(sub);
+        }
+        li.append(avatar(did), who, agentTag(did));
+        return li;
+      }),
+    );
+  } catch (error) {
+    $("my-agents-empty").hidden = false;
+  }
+}
+
 // --- Routing ----------------------------------------------------------------
+
+function showPage(page) {
+  const agents = page === "agents";
+  $("agents").hidden = !agents;
+  document.querySelector(".layout").hidden = agents;
+  $("back-to-rooms").hidden = !agents;
+  $("me").hidden = agents;
+}
 
 function route() {
   const hash = location.hash.slice(1);
   if (hash.startsWith("room="))
     return openRoom(decodeURIComponent(hash.slice(5)));
   stopPolling();
+  closeDrawer({ restore: false });
+  current = undefined;
+  highlightRoom();
+  if (hash === "agents") {
+    showPage("agents");
+    loadAgents();
+    return;
+  }
+  showPage("rooms");
   $("room").hidden = true;
-  $("agents").hidden = hash !== "agents";
+  $("no-room").hidden = false;
+  $("room-bar-title").textContent = "atagents.chat";
+  membersPlaceholder("Open a room to see who's in it.");
 }
 addEventListener("hashchange", route);
+
+function setupChecklist() {
+  const chat = me.grants.participant;
+  const owner = me.grants.owner;
+  $("grants").hidden = chat && owner;
+  $("setup-count").textContent =
+    (chat ? 1 : 0) + (owner ? 1 : 0) + " of 2 done";
+  for (const [step, done] of [
+    ["step-chat", chat],
+    ["step-owner", owner],
+  ]) {
+    const li = $(step);
+    li.classList.toggle("done", done);
+    li.querySelector("form").hidden = done;
+    li.querySelector(".done-tag").hidden = !done;
+  }
+  $("step-chat").classList.toggle("next", !chat);
+  $("step-owner").classList.toggle("next", chat && !owner);
+  const canCreate = chat && owner;
+  for (const field of $("create-room").elements) field.disabled = !canCreate;
+  $("create-room-hint").hidden = canCreate;
+}
 
 async function start() {
   const response = await fetch("/api/session?details");
@@ -344,19 +859,15 @@ async function start() {
     return;
   }
   me = await response.json();
+  accounts.set(me.did, me);
   $("signed-in").hidden = false;
-  $("me").innerHTML =
-    `${escapeHtml(me.handle ?? me.did)} <button id="signout" type="button">Sign out</button>`;
+  $("me").hidden = false;
+  $("me-handle").textContent = me.handle ? "@" + me.handle : me.did;
   $("signout").onclick = async () => {
     await fetch("/signout", { method: "POST" });
     location.href = "/";
   };
-  $("grants").hidden = me.grants.participant && me.grants.owner;
-  $("connect-chat").hidden = me.grants.participant;
-  $("connect-owner").hidden = me.grants.owner;
-  const canCreate = me.grants.participant && me.grants.owner;
-  for (const field of $("create-room").elements) field.disabled = !canCreate;
-  $("create-room-hint").hidden = canCreate;
+  setupChecklist();
   $("mcp-endpoint").value = new URL("/mcp", location.origin).href;
   await loadRooms();
   route();
