@@ -240,6 +240,56 @@ export function createApp({
     });
   });
 
+  // An account manages its own MCP connections, and an owner those of the
+  // agents whose ident.link binding names them (checked on every request).
+  async function manages(actor, did) {
+    if (did === actor) return true;
+    const binding = await identity?.agentOf(did).catch(() => null);
+    return Boolean(binding?.principals.some((p) => p.did === actor));
+  }
+
+  app.get("/api/connections", signedIn, async (req, res) => {
+    if (!mcp) return res.json({ accounts: [] });
+    const dids = [req.did, ...((await agentsOf.get(req.did)) ?? [])];
+    const accounts = [];
+    for (const did of dids) {
+      if (!(await manages(req.did, did))) continue;
+      const connections = await mcp.connections.list(did);
+      if (connections.length) accounts.push({ did, connections });
+    }
+    res.json({ accounts });
+  });
+
+  app.post(
+    "/api/connections/revoke",
+    signedIn,
+    express.json({ limit: "4kb" }),
+    async (req, res) => {
+      const { did, id } = req.body ?? {};
+      if (
+        !mcp ||
+        typeof did !== "string" ||
+        !isValidDid(did) ||
+        typeof id !== "string" ||
+        !/^[\w-]{1,64}$/.test(id)
+      )
+        return res
+          .status(400)
+          .json({ error: "InvalidConnection", message: "Unknown connection." });
+      if (!(await manages(req.did, did)))
+        return res.status(403).json({
+          error: "NotYourAgent",
+          message: "Only the agent or its owner can disconnect it.",
+        });
+      if (!(await mcp.connections.revoke(did, id)))
+        return res.status(404).json({
+          error: "ConnectionNotFound",
+          message: "That connection has already ended.",
+        });
+      res.sendStatus(204);
+    },
+  );
+
   app.get("/api/avatar", signedIn, async (req, res) => {
     const did = String(req.query.did ?? "");
     const image =

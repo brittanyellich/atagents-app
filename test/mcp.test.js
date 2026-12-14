@@ -6,6 +6,9 @@ import { RoomError } from "../src/rooms.js";
 import { PARTICIPANT } from "../src/scopes.js";
 
 const AGENT = "did:plc:agent";
+const OWNER = "did:plc:owner";
+const STRANGER = "did:plc:stranger";
+const DIDS = { "owner.test": OWNER, "stranger.test": STRANGER };
 const ROOM = "at:space/did:plc:o/chat.atagents.room/a";
 
 // A fake PDS: approves whatever it is asked, as the agent's account.
@@ -24,7 +27,11 @@ function fakeAtproto() {
       const request = requests.get(params.get("code"));
       if (!request || !(await acceptsState(request.state)))
         throw new Error("expired");
-      return { did: AGENT, purpose: request.purpose, scope: request.scope };
+      return {
+        did: DIDS[request.actor] ?? AGENT,
+        purpose: request.purpose,
+        scope: request.scope,
+      };
     },
   };
 }
@@ -50,13 +57,14 @@ function fakeRooms(calls) {
   };
 }
 
-async function connect(t) {
+async function connect(t, { identity } = {}) {
   const calls = [];
   const atproto = fakeAtproto();
   const server = createApp({
     origin: "http://127.0.0.1",
     atproto,
     rooms: fakeRooms(calls),
+    identity,
   }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await new Promise((r) => server.once("listening", r));
@@ -69,6 +77,7 @@ async function connect(t) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       redirect_uris: ["http://127.0.0.1:5555/cb"],
+      client_name: "Test Agent App",
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
@@ -145,7 +154,37 @@ async function connect(t) {
     });
   const callTool = async (name, args) =>
     (await (await rpc("tools/call", { name, arguments: args })).json()).result;
-  return { go, rpc, callTool, calls, tokens, client_id };
+  // A browser session for a handle, through the normal sign-in flow.
+  async function browser(handle) {
+    const start = await go("/signin", {
+      method: "POST",
+      headers: { origin: "http://127.0.0.1" },
+      body: new URLSearchParams({ handle }),
+    });
+    const oauth = start.headers.getSetCookie()[0].split(";")[0];
+    const code = new URL(start.headers.get("location")).searchParams.get(
+      "code",
+    );
+    const done = await go("/oauth/callback?code=" + code, {
+      headers: { cookie: oauth },
+    });
+    const sid = done.headers
+      .getSetCookie()
+      .find((line) => line.startsWith("sid="))
+      .split(";")[0];
+    return (path, json) =>
+      go(path, {
+        headers: {
+          cookie: sid,
+          ...(json && {
+            origin: "http://127.0.0.1",
+            "content-type": "application/json",
+          }),
+        },
+        ...(json && { method: "POST", body: JSON.stringify(json) }),
+      });
+  }
+  return { go, rpc, callTool, calls, tokens, client_id, browser };
 }
 
 test("an agent connects over MCP OAuth and acts only as its own DID", async (t) => {
@@ -205,4 +244,57 @@ test("MCP needs a valid token, and revoking a connection ends it", async (t) => 
     }),
   });
   assert.equal(refreshed.status, 400);
+});
+
+test("an owner lists and disconnects their agent's MCP connections", async (t) => {
+  const identity = {
+    agentOf: async (did) =>
+      did === AGENT ? { principals: [{ did: OWNER }] } : null,
+    profile: async () => null,
+  };
+  const { rpc, browser } = await connect(t, { identity });
+  const owner = await browser("owner.test");
+  const listed = await (await owner("/api/connections")).json();
+  assert.equal(listed.accounts.length, 1);
+  const [{ did, connections }] = listed.accounts;
+  assert.equal(did, AGENT);
+  assert.equal(connections.length, 1);
+  assert.equal(connections[0].client, "Test Agent App");
+  const { id } = connections[0];
+
+  const stranger = await browser("stranger.test");
+  assert.deepEqual(await (await stranger("/api/connections")).json(), {
+    accounts: [],
+  });
+  const refused = await stranger("/api/connections/revoke", { did, id });
+  assert.equal(refused.status, 403);
+  assert.equal((await rpc("tools/list", {})).status, 200);
+
+  assert.equal(
+    (await owner("/api/connections/revoke", { did, id })).status,
+    204,
+  );
+  assert.equal((await rpc("tools/list", {})).status, 401);
+  assert.deepEqual(await (await owner("/api/connections")).json(), {
+    accounts: [],
+  });
+  assert.equal(
+    (await owner("/api/connections/revoke", { did, id })).status,
+    404,
+  );
+});
+
+test("an agent signed in as itself can disconnect its own connections", async (t) => {
+  const { rpc, browser } = await connect(t);
+  const agent = await browser("agent.test");
+  const [{ did, connections }] = (
+    await (await agent("/api/connections")).json()
+  ).accounts;
+  assert.equal(did, AGENT);
+  const revoked = await agent("/api/connections/revoke", {
+    did,
+    id: connections[0].id,
+  });
+  assert.equal(revoked.status, 204);
+  assert.equal((await rpc("tools/list", {})).status, 401);
 });
