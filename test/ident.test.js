@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Secp256k1Keypair } from "@atproto/crypto";
+import {
+  MemoryBlockstore,
+  Repo,
+  WriteOpAction,
+  getRecords,
+} from "@atproto/repo";
+import { createAgentIdentity } from "../src/ident.js";
+
+const AGENT = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
+const PRINCIPAL = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
+const PDS = "https://pds.example";
+
+async function principalRepo({ endorse = AGENT, agent = AGENT } = {}) {
+  const key = await Secp256k1Keypair.create();
+  const storage = new MemoryBlockstore();
+  const writes = endorse
+    ? [
+        {
+          action: WriteOpAction.Create,
+          collection: "link.ident.endorsement",
+          rkey: endorse,
+          record: { $type: "link.ident.endorsement", agent },
+        },
+      ]
+    : [];
+  const repo = await Repo.create(storage, PRINCIPAL, key, writes);
+  const chunks = [];
+  for await (const chunk of getRecords(storage, repo.cid, [
+    { collection: "link.ident.endorsement", rkey: AGENT },
+  ]))
+    chunks.push(chunk);
+  return { key, head: repo.cid.toString(), car: Buffer.concat(chunks) };
+}
+
+function setup({ declare = true, repo, signer, down = false }) {
+  const calls = [];
+  const doc = (did, extra) => ({
+    id: did,
+    alsoKnownAs: [],
+    service: [
+      {
+        id: "#atproto_pds",
+        type: "AtprotoPersonalDataServer",
+        serviceEndpoint: PDS,
+      },
+    ],
+    ...extra,
+  });
+  const resolve = async (did) => {
+    if (did === AGENT)
+      return {
+        did,
+        handle: "otto.example.com",
+        pds: PDS,
+        didDoc: doc(did, {
+          alsoKnownAs: declare
+            ? ["https://ident.link/agent-of/" + PRINCIPAL]
+            : [],
+        }),
+      };
+    return {
+      did,
+      handle: "brittany.example.com",
+      pds: PDS,
+      didDoc: doc(did, {
+        verificationMethod: [
+          {
+            id: did + "#atproto",
+            type: "Multikey",
+            controller: did,
+            publicKeyMultibase: (signer ?? repo.key).did().slice(8),
+          },
+        ],
+      }),
+    };
+  };
+  const fetch = async (url) => {
+    calls.push(url.pathname);
+    if (down) throw new Error("offline");
+    if (url.pathname.endsWith("getLatestCommit"))
+      return Response.json({ cid: repo.head });
+    if (url.pathname.endsWith("sync.getRecord")) return new Response(repo.car);
+    return new Response("", { status: 404 });
+  };
+  return { identity: createAgentIdentity({ resolve, fetch }), calls };
+}
+
+test("a declared and endorsed agent is confirmed with its principal", async () => {
+  const { identity } = setup({ repo: await principalRepo() });
+  assert.deepEqual(await identity.agentOf(AGENT), {
+    principals: [{ did: PRINCIPAL, handle: "brittany.example.com" }],
+  });
+});
+
+test("a declaration without an endorsement is not an agent", async () => {
+  const { identity } = setup({ repo: await principalRepo({ endorse: null }) });
+  assert.equal(await identity.agentOf(AGENT), null);
+});
+
+test("an endorsement without a declaration is not an agent", async () => {
+  const { identity, calls } = setup({
+    declare: false,
+    repo: await principalRepo(),
+  });
+  assert.equal(await identity.agentOf(AGENT), null);
+  assert.equal(calls.length, 0);
+});
+
+test("a mismatched agent field or a wrong signing key is not an agent", async () => {
+  const mismatched = setup({
+    repo: await principalRepo({ agent: "did:plc:cccccccccccccccccccccccc" }),
+  });
+  assert.equal(await mismatched.identity.agentOf(AGENT), null);
+  const forged = setup({
+    repo: await principalRepo(),
+    signer: await Secp256k1Keypair.create(),
+  });
+  assert.equal(await forged.identity.agentOf(AGENT), null);
+});
+
+test("a network failure shows as not an agent and is cached briefly", async () => {
+  const { identity, calls } = setup({
+    repo: await principalRepo(),
+    down: true,
+  });
+  assert.equal(await identity.agentOf(AGENT), null);
+  const before = calls.length;
+  assert.equal(await identity.agentOf(AGENT), null);
+  assert.equal(calls.length, before);
+});

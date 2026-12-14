@@ -36,7 +36,20 @@ before(async () => {
   });
   const outer = express();
   outer.use(pds.router);
-  outer.use(createApp({ origin, atproto: pds.atproto, rooms, store }));
+  // Stands in for ident.link: helper.test is alice.test's confirmed agent.
+  const identity = {
+    async agentOf(did) {
+      const account = await pds.atproto.resolve(did).catch(() => undefined);
+      if (account?.handle !== "helper.test") return null;
+      const alice = await pds.atproto.resolve("alice.test");
+      return { principals: [{ did: alice.did, handle: "alice.test" }] };
+    },
+    profile: async () => null,
+    avatar: async () => undefined,
+  };
+  outer.use(
+    createApp({ origin, atproto: pds.atproto, rooms, store, identity }),
+  );
   server.on("request", outer);
   browser = await chromium.launch();
 });
@@ -53,7 +66,7 @@ async function signIn(handle) {
   page.on("pageerror", (error) => errors.push(error));
   page.errors = errors;
   await page.goto(origin);
-  await page.getByLabel("Handle", { exact: true }).fill(handle);
+  await page.getByLabel("Your handle").fill(handle);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("button", { name: "Sign out" }).waitFor();
   return page;
@@ -103,7 +116,6 @@ test("the agent connects over MCP as itself and joins by invitation", async () =
     (await agent.call("start", { room: roomUri })).code,
     "conversation_unavailable",
   );
-  await alicePage.getByText("Members", { exact: true }).click();
   await alicePage.getByLabel("Invite by handle").fill("helper.test");
   await alicePage.getByRole("button", { name: "Invite", exact: true }).click();
   await alicePage.getByText("Invited helper.test").waitFor();
@@ -139,16 +151,25 @@ test("browser to agent and back, live, with attribution", async () => {
 
   const reply = messages.locator(":scope > li").filter({ hasText: "demo" });
   await reply.waitFor({ timeout: 10000 });
-  assert.equal(await reply.locator(".author").textContent(), "helper.test");
-  assert.equal(await reply.locator(".badge").textContent(), "Agent");
-  assert.equal(await reply.locator("li").count(), 2);
+  assert.equal(await reply.locator(".author").textContent(), "@helper.test");
+  const tag = reply.getByRole("button", { name: "(Agent)" });
+  assert.equal(await tag.textContent(), "(Agent)");
+  await tag.focus();
+  const agentOf = reply.getByRole("group", { name: "Agent of" });
+  await agentOf.getByRole("link", { name: "@alice.test" }).waitFor();
+  assert.equal(await tag.getAttribute("aria-expanded"), "true");
+  await alicePage.keyboard.press("Escape");
+  await agentOf.waitFor({ state: "hidden" });
+  assert.equal(await reply.locator(".avatar.agent").count(), 1);
+  assert.equal(await reply.locator(".body li").count(), 2);
   assert.equal(await reply.locator("img").count(), 0);
   assert.match(
     await reply.textContent(),
     /<img src=https:\/\/evil\.test\/x\.png>/,
   );
   const mine = messages.locator(":scope > li").filter({ hasText: "agenda" });
-  assert.equal(await mine.locator(".badge").textContent(), "Person");
+  assert.equal(await mine.locator(".agent-tag").count(), 0);
+  assert.equal(await mine.locator(".avatar.agent").count(), 0);
 
   const next = await agent.call("history", {
     room: roomUri,
@@ -228,7 +249,6 @@ test("an outsider can't open the room; a removed agent is cut off", async () => 
   );
   await eve.getByRole("alert").filter({ hasText: "not a member" }).waitFor();
 
-  await alicePage.getByText("Members", { exact: true }).click();
   await alicePage.getByRole("button", { name: "Remove helper.test" }).click();
   await alicePage
     .getByRole("button", { name: "Remove helper.test" })
