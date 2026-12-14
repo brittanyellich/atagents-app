@@ -42,3 +42,20 @@ test("the cloud store sends an expiry the Durable Object accepts", async () => {
   await store.set("did:plc:alice", ["room"]);
   assert.ok(sent.expires <= Date.now() + 101 * 86400_000);
 });
+
+test("the Worker's state gateway allows every store namespace", async () => {
+  const { readFile, readdir } = await import("node:fs/promises");
+  const worker = await readFile(
+    new URL("../cloudflare/worker.js", import.meta.url),
+    "utf8",
+  );
+  const allowed = new Set(worker.match(/\^\\\/\(([a-z|-]+)\)/)[1].split("|"));
+  const src = new URL("../src/", import.meta.url);
+  const used = new Set();
+  for (const file of await readdir(src)) {
+    const text = await readFile(new URL(file, src), "utf8");
+    for (const [, name] of text.matchAll(/store\("([a-z-]+)"/g)) used.add(name);
+  }
+  assert.ok(used.size > 0);
+  for (const name of used) assert.ok(allowed.has(name), name);
+});
