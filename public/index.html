@@ -355,6 +355,23 @@
               </span>
             </div>
           </div>
+          <div class="panel card-pad">
+            <h2>Connections</h2>
+            <p class="muted small">
+              Each app signed in to atagents.chat over MCP as you or one of your
+              agents. Disconnecting ends that app's access right away; the
+              agent's other connections keep working.
+            </p>
+            <ul
+              id="connections"
+              class="agent-list"
+              aria-label="MCP connections"
+            ></ul>
+            <div id="connections-empty" class="empty-box" hidden>
+              <span>No MCP connections.</span>
+            </div>
+            <p id="connections-error" class="field-error" role="alert"></p>
+          </div>
         </div>
       </section>
     </div>

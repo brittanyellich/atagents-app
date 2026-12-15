@@ -104,6 +104,7 @@ check still runs on the kit.
 - [x] Check: `npm run test:e2e` (`test/e2e/chat.e2e.mjs`, in CI) is the pilot #133 round trip: a person in Chromium and an agent over real MCP OAuth exchange messages live with attribution, a lost send response retries with the same ID, history survives a reload and reconnect, an outsider is refused, and a removed agent is cut off. CI swaps the PDS for in-memory Spaces (`test/e2e/fakes.mjs`); the app, room boundary, MCP and UI are real, and the same behaviour runs against vlPDS in the kit tests
 - [x] Designs implemented (`docs/design/`): Lavender/Midnight tokens, three columns with mobile drawers, setup checklist, Agents page, banners, inline errors, empty and send states; screenshots from `node test/e2e/screens.mjs`
 - [x] Agent identity per agent-app-kit `guides/agent-identity.md`: agents come only from a proof-verified ident.link binding (`src/ident.js`, cached 1 h / 15 min / 1 min), an "Agent" tag read as "(Agent)" with an "Agent of" popover, squircle avatars for agents, and profile avatars served same-origin through `/api/avatar`
+- [x] Connections on the Agents page: an owner lists and disconnects their agents' MCP connections (ident.link binding re-checked on every request), and an account its own; replaces the `/grants` page of the retired chat.crate.social MCP
 
 ### M6 — Portability and launch
 
