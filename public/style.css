@@ -1161,3 +1161,6 @@ input.small {
   font-size: 0;
   clip-path: none;
 }
+.agents-grid .panel > p.small {
+  margin: 0 0 var(--s4);
+}

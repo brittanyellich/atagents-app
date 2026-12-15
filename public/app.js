@@ -799,6 +799,56 @@ async function loadAgents() {
   }
 }
 
+async function loadConnections() {
+  $("connections-error").textContent = "";
+  try {
+    const { accounts: owned } = await api("/api/connections");
+    const rows = owned.flatMap(({ did, connections }) =>
+      connections.map((connection) => ({ did, ...connection })),
+    );
+    $("connections-empty").hidden = rows.length > 0;
+    $("connections").replaceChildren(
+      ...rows.map(({ did, id, client, createdAt }) => {
+        const li = document.createElement("li");
+        const who = document.createElement("div");
+        who.className = "who";
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = client || "MCP app";
+        const sub = document.createElement("span");
+        sub.className = "muted small";
+        const when = new Date(createdAt).toLocaleDateString();
+        sub.textContent = "As " + nameOf(did) + " · connected " + when;
+        who.append(name, sub);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button small";
+        button.textContent = "Disconnect";
+        button.setAttribute(
+          "aria-label",
+          "Disconnect " + (client || "MCP app") + " from " + handleOf(did),
+        );
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await api("/api/connections/revoke", { did, id });
+            await loadConnections();
+          } catch (error) {
+            button.disabled = false;
+            $("connections-error").textContent = error.message;
+          }
+        };
+        li.append(avatar(did), who, button);
+        return li;
+      }),
+    );
+  } catch (error) {
+    $("connections-empty").hidden = true;
+    $("connections").replaceChildren();
+    $("connections-error").textContent = error.message;
+  }
+}
+
 // --- Routing ----------------------------------------------------------------
 
 function showPage(page) {
@@ -820,6 +870,7 @@ function route() {
   if (hash === "agents") {
     showPage("agents");
     loadAgents();
+    loadConnections();
     return;
   }
   showPage("rooms");

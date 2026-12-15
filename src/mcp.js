@@ -70,6 +70,8 @@ export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
   const access = store("access", ACCESS_TTL * 1000);
   const refresh = store("refresh", GRANT_TTL);
   const families = store("families", GRANT_TTL);
+  // Each agent DID's connections (grant families), for listing and revoking.
+  const connections = store("connections", GRANT_TTL);
   const secure = resource.protocol === "https:";
 
   function verifyResource(target) {
@@ -104,6 +106,25 @@ export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
       refresh_token: refreshToken,
       scope: MCP_SCOPE,
     };
+  }
+
+  async function liveConnections(did) {
+    const known = (await connections.get(did)) ?? [];
+    const live = [];
+    for (const entry of known)
+      if ((await families.get(entry.id))?.did === did) live.push(entry);
+    return live;
+  }
+
+  async function revokeConnection(did, id) {
+    const known = await liveConnections(did);
+    if (!known.some((entry) => entry.id === id)) return false;
+    await families.del(id);
+    await connections.set(
+      did,
+      known.filter((entry) => entry.id !== id),
+    );
+    return true;
   }
 
   async function getGrant(from, token, client) {
@@ -183,6 +204,19 @@ export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
         throw new InvalidGrantError("Code already used.");
       const family = nonce();
       await families.set(family, { did: grant.did });
+      const known = await liveConnections(grant.did);
+      const name = (await clients.get(grant.clientId))?.client_name;
+      await connections.set(
+        grant.did,
+        [
+          ...known,
+          {
+            id: family,
+            client: typeof name === "string" ? name.slice(0, 100) : undefined,
+            createdAt: new Date().toISOString(),
+          },
+        ].slice(-20),
+      );
       return issue({
         did: grant.did,
         clientId: grant.clientId,
@@ -336,7 +370,13 @@ export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
   });
   app.all("/mcp", (_req, res) => res.set("Allow", "POST").sendStatus(405));
 
-  return { provider, resource, accepts, finish };
+  return {
+    provider,
+    resource,
+    accepts,
+    finish,
+    connections: { list: liveConnections, revoke: revokeConnection },
+  };
 }
 
 const ERRORS = {
