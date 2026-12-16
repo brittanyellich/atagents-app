@@ -98,7 +98,7 @@ export function fakePds(origin) {
 
   const fakeSpaces = {
     async createSpace(session, skey) {
-      const uri = `at:space/${session.did}/chat.atagents.room/${skey}`;
+      const uri = `at:space/${session.did}/chat.atagents.roomSpace/${skey}`;
       spaces.set(uri, {
         authority: session.did,
         members: new Set(),

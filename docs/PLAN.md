@@ -73,7 +73,7 @@ Each item is done when its check passes.
 ### M2 — Rooms on Spaces
 
 - [x] Create room = create private Space (memberspace policy) + `chat.atagents.room/self`, with the owner grant
-- [x] Open room by Space URI (`at:space/<did>/chat.atagents.room/<skey>`; the pre-beta `at://…/space/…` form is canonicalized); list = `listSpaces` (spaces written to or owned) plus rooms opened here
+- [x] Open room by Space URI (`at:space/<did>/chat.atagents.roomSpace/<skey>`; the pre-beta `at://…/space/…` form is canonicalized); list = `listSpaces` (spaces written to or owned) plus rooms opened here
 - [x] Send with message-ID record key: same ID + same text returns the stored CID, same ID + different text is `IdempotencyConflict`
 - [x] History merged across the writers the authority lists (`listWriters`), so records an outsider stages in their own repo never appear; `cursor` (`""` → `resumeCursor`, then only new messages via MAC-verified `listRepoOps`) and `pageCursor` (bounded per-writer scan)
 - [x] Check: `ATAGENTS_PDS=… npm run test:kit` (`test/kit/m2.kit.mjs`): two disposable humans exchange messages, retries are idempotent, page cursors cover every message once, an outsider can't read, open or post, and a member of one room is denied another

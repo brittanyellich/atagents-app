@@ -9,7 +9,7 @@ const AGENT = "did:plc:agent";
 const OWNER = "did:plc:owner";
 const STRANGER = "did:plc:stranger";
 const DIDS = { "owner.test": OWNER, "stranger.test": STRANGER };
-const ROOM = "at:space/did:plc:o/chat.atagents.room/a";
+const ROOM = "at:space/did:plc:o/chat.atagents.roomSpace/a";
 
 // A fake PDS: approves whatever it is asked, as the agent's account.
 function fakeAtproto() {

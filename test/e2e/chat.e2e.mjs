@@ -103,7 +103,10 @@ test("a person grants access and creates a room in the browser", async () => {
   await alicePage.getByRole("button", { name: "Create room" }).click();
   await alicePage.getByRole("heading", { name: "Launch plan" }).waitFor();
   roomUri = await alicePage.locator("#room-uri").textContent();
-  assert.match(roomUri, /^at:space\/did:plc:alice\w*\/chat\.atagents\.room\//);
+  assert.match(
+    roomUri,
+    /^at:space\/did:plc:alice\w*\/chat\.atagents\.roomSpace\//,
+  );
   await alicePage
     .getByRole("navigation", { name: "Rooms" })
     .getByRole("link", { name: "Launch plan" })
