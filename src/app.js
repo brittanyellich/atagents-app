@@ -31,6 +31,9 @@ function cookies(req) {
   );
 }
 
+const escapeHtml = (text) =>
+  String(text).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+
 export function createApp({
   origin,
   atproto,
@@ -198,8 +201,28 @@ export function createApp({
       }
       res.redirect(303, "/");
     } catch (error) {
+      const reason = error?.reason ?? "unknown";
+      console.warn(
+        JSON.stringify({
+          event: "oauth_callback_failed",
+          reason,
+          ...error?.detail,
+        }),
+      );
       if (process.env.DEBUG_OAUTH) console.error(error);
-      res.status(400).json({ error: "AuthorizationFailed" });
+      const message = error?.reason
+        ? error.message
+        : "Couldn't finish signing in. Try again.";
+      if (!String(req.headers.accept ?? "").includes("text/html"))
+        return res
+          .status(400)
+          .json({ error: "AuthorizationFailed", reason, message });
+      res
+        .status(400)
+        .type("html")
+        .send(
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Couldn't connect · atagents.chat</title></head><body><main><h1>Couldn't connect</h1><p>${escapeHtml(message)}</p><p><a href="/">Back to atagents.chat</a></p></main></body></html>`,
+        );
     }
   });
 

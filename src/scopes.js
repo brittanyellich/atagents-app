@@ -54,7 +54,10 @@ export const CLIENT_SCOPE = [
 ].join(" ");
 
 // Issuers normalize what they grant: vlPDS returns `authority=self` as the
-// account's DID and reorders parameter values. Compare canonical forms.
+// account's DID and reorders parameter values, and an issuer may echo a space
+// scope with the implicit `skey=*` spelled out. Compare canonical forms. Only
+// an absent skey equals `skey=*`; an explicit key is narrower and stays
+// distinct. (crate-projects src/oauth_scopes.rs does the same.)
 function canonical(scope, did) {
   const [resource, query] = scope.split("?");
   if (query === undefined) return scope;
@@ -63,6 +66,8 @@ function canonical(scope, did) {
     const value = key === "authority" && raw === "self" && did ? did : raw;
     params.set(key, [...(params.get(key) ?? []), value]);
   }
+  if (resource.startsWith("space:") && !params.has("skey"))
+    params.set("skey", ["*"]);
   return (
     resource +
     "?" +

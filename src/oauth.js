@@ -4,6 +4,12 @@ import { NodeOAuthClient } from "@atproto/oauth-client-node";
 import { isValidDid, isValidHandle } from "@atproto/syntax";
 import { createIdentity } from "./identity.js";
 import { CLIENT_SCOPE, missingScopes } from "./scopes.js";
+
+// A failed OAuth return. `detail` is safe to log: OAuth error codes and scope
+// strings only, never codes, tokens or state.
+function authError(reason, message, detail = {}) {
+  return Object.assign(new Error(message), { reason, detail });
+}
 import { expiringStore } from "./store.js";
 
 const oauthFetch = createSafeFetch({
@@ -131,11 +137,32 @@ export function createAtproto(
       const saved = await state.get(params.get("state"));
       const requested = saved && JSON.parse(saved.appState);
       if (!requested || !(await acceptsState(requested.appState)))
-        throw new Error("Sign-in expired. Start again.");
-      const { session } = await client(requested.purpose).callback(params);
+        throw authError("expired", "Sign-in expired. Start again.");
+      if (params.get("error"))
+        throw authError(
+          "issuer",
+          "Your account's server declined the request.",
+          {
+            issuerError: params.get("error"),
+          },
+        );
+      let session;
+      try {
+        ({ session } = await client(requested.purpose).callback(params));
+      } catch (error) {
+        throw authError("exchange", "Couldn't finish signing in. Try again.", {
+          cause: error?.name ?? "Error",
+        });
+      }
       const { scope } = await session.getTokenInfo();
       const missing = missingScopes(scope, requested.scope, session.did);
-      if (missing.length) throw new Error("Approve the requested access.");
+      if (missing.length)
+        throw authError("scope", "Approve the requested access.", {
+          missing,
+          granted: String(scope ?? "")
+            .split(/\s+/)
+            .filter(Boolean),
+        });
       return { did: session.did, purpose: requested.purpose, scope };
     },
     restore: (purpose, did) => client(purpose).restore(did),
