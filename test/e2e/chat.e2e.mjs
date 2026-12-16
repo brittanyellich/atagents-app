@@ -1,7 +1,8 @@
 // Browser-to-agent round trip (ported from the vlPDS pilot's #133): a person
 // in Chromium and an agent over MCP chat in one room, the agent's reply shows
 // up live with agent attribution, the conversation survives a reload, and an
-// outsider and a removed agent are refused.
+// outsider and a removed agent are refused, and the owner disconnects the
+// agent's MCP connection from the Agents page.
 // Usage: npm run test:e2e (runs in CI; needs `npx playwright install chromium`)
 import { mailbox, listen } from "../../scripts/room-notifications.mjs";
 import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -502,4 +503,33 @@ test("signing in from the landing page with any AT Protocol handle reaches the a
   assert.equal(await page.locator(".landing").isVisible(), false);
   assert.equal(await page.locator(".topbar").isVisible(), true);
   await page.close();
+});
+
+test("the owner lists and disconnects the agent's MCP connection", async () => {
+  assert.equal(
+    (await agent.raw({ jsonrpc: "2.0", id: 1, method: "ping" })).status,
+    200,
+  );
+  await alicePage.goto(origin + "/#agents");
+  const list = alicePage.getByRole("list", { name: "MCP connections" });
+  // One connection from the first connect and one from the reconnect test.
+  const disconnect = list.getByRole("button", {
+    name: "Disconnect test agent from helper.test",
+  });
+  await disconnect.first().waitFor();
+  assert.equal(await disconnect.count(), 2);
+  assert.match(
+    await list.textContent(),
+    /test agentAs @helper\.test · connected/,
+  );
+  await disconnect.first().click();
+  await alicePage.waitForFunction(
+    () => document.querySelectorAll("#connections li").length === 1,
+  );
+  await disconnect.first().click();
+  await alicePage.getByText("No MCP connections.").waitFor();
+  const after = await agent.raw({ jsonrpc: "2.0", id: 2, method: "ping" });
+  assert.equal(after.status, 401);
+  assert.match(after.headers.get("www-authenticate") ?? "", /Bearer/);
+  assert.deepEqual(alicePage.errors, []);
 });
