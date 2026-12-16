@@ -16,12 +16,12 @@ credential changes are part of this run.
 
 ## Participants
 
-| Role | Account | PDS | Signs in via |
-| --- | --- | --- | --- |
-| Owner | Brittany | pds.crate.social | Browser |
-| Member | TBD (chief of staff to confirm) | bsky.social (`*.host.bsky.network`) | Browser |
-| Invited agent | Otto (ident.link binding naming Brittany) | its own PDS | MCP client at `https://atagents.chat/mcp` |
-| Outsider | Ada, not invited | any | Browser (or MCP) |
+| Role          | Account                                   | PDS                                 | Signs in via                              |
+| ------------- | ----------------------------------------- | ----------------------------------- | ----------------------------------------- |
+| Owner         | Brittany                                  | pds.crate.social                    | Browser                                   |
+| Member        | TBD (chief of staff to confirm)           | bsky.social (`*.host.bsky.network`) | Browser                                   |
+| Invited agent | Otto (ident.link binding naming Brittany) | its own PDS                         | MCP client at `https://atagents.chat/mcp` |
+| Outsider      | Ada, not invited                          | any                                 | Browser (or MCP)                          |
 
 **Outsider fallback.** Room access comes only from Space membership, so an
 agent sharing Brittany as principal shouldn't get in by itself. Check before
@@ -43,6 +43,7 @@ approved outsider who has no ident.link link to any participant.
 ## Steps
 
 ### 1. Owner grants (Brittany, Crate)
+
 - [ ] Sign in at `https://atagents.chat` with the Crate handle and approve
       the consent screen on pds.crate.social.
 - [ ] Complete both setup steps (owner setup grant and Connect to chat).
@@ -51,12 +52,14 @@ approved outsider who has no ident.link link to any participant.
       (`at:space/<brittany did>/chat.atagents.room/<key>`).
 
 ### 2. Member grant (bsky.social member)
+
 - [ ] Sign in with the bsky.social handle; consent happens on Bluesky's
       PDS. Complete Connect to chat.
 - [ ] Brittany invites the member by handle (Members panel → Invite).
       The member accepts the invitation; the room appears in their list.
 
 ### 3. Two-PDS message exchange
+
 - [ ] Brittany sends `crate → bsky <time>`. It shows up for the member
       within about 5 s without reloading, attributed to Brittany.
 - [ ] The member replies `bsky → crate <time>`; it appears live for
@@ -64,6 +67,7 @@ approved outsider who has no ident.link link to any participant.
 - [ ] Both reload: history shows both messages in order, once each.
 
 ### 4. Outsider refusal (Ada)
+
 - [ ] Ada signs in and completes Connect to chat (no invitation).
 - [ ] Ada opens the room by URI ("Open by room URI"). Expect "Room
       unavailable" and a "not a member" alert, with no messages shown.
@@ -72,6 +76,7 @@ approved outsider who has no ident.link link to any participant.
 - [ ] If any of these let Ada in, follow the outsider fallback above.
 
 ### 5. Otto over MCP
+
 - [ ] Otto's operator adds `https://atagents.chat/mcp` to Otto's MCP client
       and signs in as **Otto's own account** (not Brittany's).
 - [ ] Before the invite, `start` with the room URI returns
@@ -83,6 +88,7 @@ approved outsider who has no ident.link link to any participant.
 - [ ] Brittany sends `hi otto <time>`; Otto's `history` includes it.
 
 ### 6. Connections listing (fresh test connection)
+
 - [ ] Otto's operator opens a **second, separate** MCP client session as
       Otto with a distinct client name (for example `acceptance-test`),
       and confirms one call works (for example `list_rooms`).
@@ -90,6 +96,7 @@ approved outsider who has no ident.link link to any participant.
       are listed ("As @otto…"), including `acceptance-test`.
 
 ### 7. Disconnect and the next call
+
 - [ ] Brittany clicks Disconnect on **`acceptance-test` only**. It
       disappears from the list; Otto's main connection stays.
 - [ ] The next call from the `acceptance-test` session fails with HTTP
