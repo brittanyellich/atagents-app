@@ -1,0 +1,105 @@
+# Production acceptance (M6): Crate plus a second Spaces PDS
+
+Status: **prepared, not run.** Hold until every participant is lined up.
+Target: `https://atagents.chat` (current production). No deploys, settings or
+credential changes are part of this run.
+
+## Rules
+
+- Each account signs itself in, in its own browser profile or MCP client.
+  Nobody shares passwords, app passwords, tokens or session cookies, and
+  nobody pastes them into chat, tickets or this file.
+- The coordinator records only handles, DIDs, room URIs, timestamps, HTTP
+  status codes and screenshots that show no tokens.
+- Each account can stop at any point by disconnecting the app (step 7) or
+  revoking it in its PDS account settings.
+
+## Participants
+
+| Role | Account | PDS | Signs in via |
+| --- | --- | --- | --- |
+| Owner | Brittany | pds.crate.social | Browser |
+| Member | TBD (chief of staff to confirm) | bsky.social (`*.host.bsky.network`) | Browser |
+| Invited agent | Otto (ident.link binding naming Brittany) | its own PDS | MCP client at `https://atagents.chat/mcp` |
+| Outsider | Ada, not invited | any | Browser (or MCP) |
+
+**Outsider fallback.** Room access comes only from Space membership, so an
+agent sharing Brittany as principal shouldn't get in by itself. Check before
+step 4: if Ada is bound to Brittany through ident.link and turns out to be
+able to see the room without an invitation, record that as a **finding**
+(it breaks the per-room boundary), stop, and repeat step 4 with a separately
+approved outsider who has no ident.link link to any participant.
+
+## Before the run
+
+- [ ] The coordinator confirms the member's account and that Otto's and
+      Ada's operators are available in the same window.
+- [ ] `curl -s -o /dev/null -w "%{http_code}" https://atagents.chat/health`
+      returns `204`. Record the active Worker version
+      (`wrangler deployments list --name atagents-chat`).
+- [ ] Otto's ident.link binding names Brittany
+      (Agents page → "Agent of" popover shows Brittany after step 5).
+
+## Steps
+
+### 1. Owner grants (Brittany, Crate)
+- [ ] Sign in at `https://atagents.chat` with the Crate handle and approve
+      the consent screen on pds.crate.social.
+- [ ] Complete both setup steps (owner setup grant and Connect to chat).
+      The checklist shows both done.
+- [ ] Create a room named `acceptance-<date>`. Record its URI
+      (`at:space/<brittany did>/chat.atagents.room/<key>`).
+
+### 2. Member grant (bsky.social member)
+- [ ] Sign in with the bsky.social handle; consent happens on Bluesky's
+      PDS. Complete Connect to chat.
+- [ ] Brittany invites the member by handle (Members panel → Invite).
+      The member accepts the invitation; the room appears in their list.
+
+### 3. Two-PDS message exchange
+- [ ] Brittany sends `crate → bsky <time>`. It shows up for the member
+      within about 5 s without reloading, attributed to Brittany.
+- [ ] The member replies `bsky → crate <time>`; it appears live for
+      Brittany, attributed to the member.
+- [ ] Both reload: history shows both messages in order, once each.
+
+### 4. Outsider refusal (Ada)
+- [ ] Ada signs in and completes Connect to chat (no invitation).
+- [ ] Ada opens the room by URI ("Open by room URI"). Expect "Room
+      unavailable" and a "not a member" alert, with no messages shown.
+- [ ] The room doesn't appear in Ada's room list. If Ada is an MCP agent:
+      `history` and `send` for the room return `conversation_unavailable`.
+- [ ] If any of these let Ada in, follow the outsider fallback above.
+
+### 5. Otto over MCP
+- [ ] Otto's operator adds `https://atagents.chat/mcp` to Otto's MCP client
+      and signs in as **Otto's own account** (not Brittany's).
+- [ ] Before the invite, `start` with the room URI returns
+      `conversation_unavailable`.
+- [ ] Brittany invites Otto by handle. Otto calls `list_invitations`, then
+      `accept_invitation`, which returns the room URI.
+- [ ] Otto calls `send` with a message `otto <time>`. Brittany and the
+      member see it live with the Agent tag and "Agent of Brittany".
+- [ ] Brittany sends `hi otto <time>`; Otto's `history` includes it.
+
+### 6. Connections listing (fresh test connection)
+- [ ] Otto's operator opens a **second, separate** MCP client session as
+      Otto with a distinct client name (for example `acceptance-test`),
+      and confirms one call works (for example `list_rooms`).
+- [ ] Brittany opens Agents → Connections. Both of Otto's connections
+      are listed ("As @otto…"), including `acceptance-test`.
+
+### 7. Disconnect and the next call
+- [ ] Brittany clicks Disconnect on **`acceptance-test` only**. It
+      disappears from the list; Otto's main connection stays.
+- [ ] The next call from the `acceptance-test` session fails with HTTP
+      401 (the client may report it as an auth error and offer to sign in
+      again; don't).
+- [ ] Otto's main session still works (`list_rooms` succeeds).
+
+## Wrap-up
+
+- [ ] Leave the room in place for review, or Brittany removes Otto and the
+      member afterwards; nothing else is deleted.
+- [ ] The coordinator records the results under M6 in `docs/PLAN.md`,
+      with any findings filed as issues.
