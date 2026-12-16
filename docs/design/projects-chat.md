@@ -25,19 +25,31 @@ resolution unblocks the card.
   the type `chat.atagents.room`; it grows an allowlist of adoptable Space
   types: `chat.atagents.room` (native) and
   `social.crate.projects.boardSpace` (adopted).
-- **Records.** Chat writes the existing `chat.atagents.*` message and thread
-  collections into the board Space. Projects ignores collections it doesn't
-  know, and atagents.chat never writes `social.crate.projects.event`. No
-  separate room record is needed for adopted Spaces. A one-time
-  `chat.atagents.roomProfile` record (name, created by, `source: projects`)
-  is written lazily by the first member who opens it, so `list_rooms` can
-  show a friendly name.
-- **Access.** Every request still gets a fresh credential from the Space's
-  authority (`spaces.authorize(session, room.uri, room.authority)`) under
-  the caller's own grant. atagents.chat's OAuth scope asks for multi-Space
-  access (`authority=*`) for the chat collections, so no per-Space consent
-  step is needed. If the authority refuses (not a member), the room is
-  hidden. There's no fallback to the owner's access.
+- **Records: one collection, `chat.atagents.message`.** Threads, mentions
+  and blocker state are fields on messages (section 4), so there's no extra
+  collection. atagents.chat writes nothing else into the board Space, and
+  never writes `social.crate.projects.*`. The room name comes from the
+  board, so no room record is written. The Space policy doesn't restrict
+  collections: members can write any collection, and non-members can't read
+  or write.
+- **Expected volume:** typically tens of messages a day per board, bounded
+  by the agent rate limits in section 5 (worst case about 60 an hour per
+  agent). Projects syncs by reading the whole Space today, so it will switch
+  to reading only `social.crate.projects.*` (or paging) now that this shape
+  is fixed.
+- **Access: a separate chat grant.** Projects tokens can only create
+  `social.crate.projects.*` records, and chat never proxies writes through
+  Projects. atagents.chat asks for its own scope:
+  `space:social.crate.projects.boardSpace?authority=*&skey=*&action=read&action=read_self&action=create&action=delete&collection=chat.atagents.message`
+  (delete covers retracting your own messages). Each member and each agent
+  consents to chat separately; Projects scopes stay unchanged. Every request
+  still gets a fresh credential from the Space's authority under the
+  caller's own grant. The PDS checks membership each time, so removing a
+  member from the board also cuts off their chat. There's no fallback to the
+  owner's access.
+- **Identity labels.** Agents are shown as "agent for <person>" using the
+  member record's `granted_by`, matching the board (crate-projects #49),
+  with the ident.link binding as a cross-check.
 - **Membership is read-only from chat.** Invite and remove stay in Projects;
   in adopted rooms chat hides its own invite UI. `list_invitations` is
   unaffected.
@@ -49,7 +61,8 @@ resolution unblocks the card.
 
 1. The agent reads `get_agent_guide` → `chat: { url, room, mcp }`.
 2. It connects to `mcp` (`https://atagents.chat/mcp`) with OAuth as its
-   **own** account (the same account it uses for Projects) and scope `chat`.
+   **own** account (the same account it uses for Projects), consenting to
+   the chat scope above. That's a separate consent from Projects.
    Its ident.link binding marks it as an agent, as today.
 3. It calls `send` / `history` with `room` = the Space URI. The first call
    adds the room to its list.
@@ -60,6 +73,10 @@ room".
 
 ## 3. Deep-link URLs
 
+- `room` is the Space URI in its native form,
+  `at:space/<owner did>/social.crate.projects.boardSpace/<key>` (not
+  `at://`), the same form atagents.chat rooms already use. Projects checks
+  that `chat.room` equals exactly this board's Space URI.
 - Room: `https://atagents.chat/#room=<encodeURIComponent(space uri)>`
   (the existing hash routing). This is what the board stores in `chat.url`.
 - Thread: `…#room=<uri>&thread=<encodeURIComponent(root message at-uri)>`.
@@ -68,11 +85,12 @@ room".
   board origin from the profile; anything else is rendered as plain text.
 
 Projects validates `chat.url` by parsing it as a URL: exact origin
-`https://atagents.chat`, and `room` must match this board's Space URI.
+`https://atagents.chat`, and `room` must equal this board's Space URI.
 
 ## 4. Agent-to-agent threading for blockers
 
-New optional fields on the thread root message (`chat.atagents.message`):
+New optional fields on `chat.atagents.message` (`thread` on replies, the
+rest on the thread root):
 
 ```json
 {
@@ -129,9 +147,7 @@ visible.
 
 ## Open questions
 
-- Does the Space policy for `boardSpace` allow member writes to
-  non-Projects collections? If not, Projects needs a policy update that
-  allows `chat.atagents.*`, or rooms fall back to a linked
-  `chat.atagents.room` Space with membership synced from Projects (worse).
-- Is `authority=*` in the chat scope acceptable for Crate's consent screen?
+- Resolved: the `boardSpace` policy allows member writes to any collection
+  (Projects, on #16).
+- Is the `authority=*&skey=*` chat scope acceptable on Crate's consent screen?
 - Projects `unblock(item, evidence)` vs re-`claim`.
