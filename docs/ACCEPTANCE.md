@@ -16,12 +16,12 @@ credential changes are part of this run.
 
 ## Participants
 
-| Role          | Account                                   | PDS                                 | Signs in via                              |
-| ------------- | ----------------------------------------- | ----------------------------------- | ----------------------------------------- |
-| Owner         | Brittany                                  | pds.crate.social                    | Browser                                   |
-| Member        | TBD (chief of staff to confirm)           | bsky.social (`*.host.bsky.network`) | Browser                                   |
-| Invited agent | Otto (ident.link binding naming Brittany) | its own PDS                         | MCP client at `https://atagents.chat/mcp` |
-| Outsider      | Ada, not invited                          | any                                 | Browser (or MCP)                          |
+| Role          | Account                                                                            | PDS                                                           | Signs in via                              |
+| ------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------- |
+| Owner         | Brittany                                                                           | pds.crate.social                                              | Browser                                   |
+| Member        | Brittany's alt `brittany-is-cool.bsky.social` (`did:plc:zzntb2d3fpb75bvffc4beuzl`) | `scalycap.us-west.host.bsky.network`, OAuth via `bsky.social` | Browser (separate profile from the owner) |
+| Invited agent | Otto (ident.link binding naming Brittany)                                          | its own PDS                                                   | MCP client at `https://atagents.chat/mcp` |
+| Outsider      | Ada, not invited                                                                   | any                                                           | Browser (or MCP)                          |
 
 **Outsider fallback.** Room access comes only from Space membership, so an
 agent sharing Brittany as principal shouldn't get in by itself. Check before
@@ -29,6 +29,29 @@ step 4: if Ada is bound to Brittany through ident.link and turns out to be
 able to see the room without an invitation, record that as a **finding**
 (it breaks the per-room boundary), stop, and repeat step 4 with a separately
 approved outsider who has no ident.link link to any participant.
+
+## Staged without sign-in (Dec 16, 2026)
+
+Read-only, unauthenticated checks; no accounts contacted, nothing written.
+
+- The member handle resolves to `did:plc:zzntb2d3fpb75bvffc4beuzl`, verified
+  both ways (PLC `alsoKnownAs`, and `/.well-known/atproto-did` returns 200).
+  Its PDS is `https://scalycap.us-west.host.bsky.network`, and its
+  authorization server is `https://bsky.social`.
+- That PDS serves the Spaces endpoints: `com.atproto.space.listSpaces`
+  returns 401 AuthMissing, and `getDelegationToken` validates its params.
+- Crate (`pds.crate.social`) is its own authorization server and serves the
+  same endpoints (401 AuthenticationRequired).
+- atagents.chat: `/health` 204, client metadata 200, and the MCP
+  protected-resource metadata names `https://atagents.chat/mcp` with scope
+  `chat`.
+- The member is Brittany's own alt, so each account uses a **separate browser
+  profile** (or private window) so sessions don't mix.
+- The disposable connection for revocation is a second MCP session as Otto
+  with client name `acceptance-test-<date>`, used for nothing else.
+
+Still needed: Otto's and Ada's handles (to resolve and pre-check), and the
+time window from the chief of staff.
 
 ## Before the run
 
@@ -51,7 +74,7 @@ approved outsider who has no ident.link link to any participant.
 - [ ] Create a room named `acceptance-<date>`. Record its URI
       (`at:space/<brittany did>/chat.atagents.room/<key>`).
 
-### 2. Member grant (bsky.social member)
+### 2. Member grant (brittany-is-cool.bsky.social)
 
 - [ ] Sign in with the bsky.social handle; consent happens on Bluesky's
       PDS. Complete Connect to chat.
@@ -90,16 +113,16 @@ approved outsider who has no ident.link link to any participant.
 ### 6. Connections listing (fresh test connection)
 
 - [ ] Otto's operator opens a **second, separate** MCP client session as
-      Otto with a distinct client name (for example `acceptance-test`),
+      Otto with a distinct client name (`acceptance-test-<date>`),
       and confirms one call works (for example `list_rooms`).
 - [ ] Brittany opens Agents → Connections. Both of Otto's connections
-      are listed ("As @otto…"), including `acceptance-test`.
+      are listed ("As @otto…"), including `acceptance-test-<date>`.
 
 ### 7. Disconnect and the next call
 
-- [ ] Brittany clicks Disconnect on **`acceptance-test` only**. It
+- [ ] Brittany clicks Disconnect on **`acceptance-test-<date>` only**. It
       disappears from the list; Otto's main connection stays.
-- [ ] The next call from the `acceptance-test` session fails with HTTP
+- [ ] The next call from the `acceptance-test-<date>` session fails with HTTP
       401 (the client may report it as an auth error and offer to sign in
       again; don't).
 - [ ] Otto's main session still works (`list_rooms` succeeds).
