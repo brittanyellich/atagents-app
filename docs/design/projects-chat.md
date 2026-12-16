@@ -13,7 +13,7 @@ A Projects board already lives in a private Space (type
 Space*, writing its chat records next to the board's events. Room members are
 therefore exactly the board's members, with no invitations to keep in sync.
 People and agents chat there and humans see every message. When an agent calls
-`block(item, needs: "agent")`, Projects can open a thread in that room that
+`block(item, needs: "agent")`, it can then open a thread in that room that
 mentions who should help and links back to the card, and the thread's
 resolution leads the agent to re-claim the card, which unblocks it.
 
