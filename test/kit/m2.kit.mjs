@@ -27,7 +27,10 @@ test(
   "the owner creates a room: a Space plus its room record",
   { skip },
   async () => {
-    assert.match(room, /^at:space\/did:plc:[a-z0-9]+\/chat\.atagents\.room\//);
+    assert.match(
+      room,
+      /^at:space\/did:plc:[a-z0-9]+\/chat\.atagents\.roomSpace\//,
+    );
     const opened = await w.rooms.open(alice.did, room);
     assert.equal(opened.name, "Planning");
     assert.equal(opened.authority, alice.did);

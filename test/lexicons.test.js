@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Lexicons } from "@atproto/lexicon";
+import { MESSAGE, ROOM, SPACE_TYPE } from "../src/scopes.js";
 
 const load = (name) =>
   JSON.parse(
@@ -40,5 +41,25 @@ test("message record validates", () => {
         createdAt: now,
       }),
     );
+  }
+});
+
+// Issuers resolve a space type's declaration and refuse a grant they can't
+// read (bsky.social: "Unable to retrieve space declarations"). One schema has
+// one main type, so the Space type needs its own NSID, distinct from the room
+// record. Mirrors the checks in vlpds handle-dns lexicon::space_declaration.
+test("roomSpace is a valid Space declaration, distinct from its records", () => {
+  const space = load("roomSpace");
+  assert.equal(space.lexicon, 1);
+  assert.equal(space.id, SPACE_TYPE);
+  const { main, ...rest } = space.defs;
+  assert.deepEqual(rest, {});
+  assert.equal(main.type, "space");
+  assert.ok(main.name.length >= 1 && main.name.length <= 64);
+  assert.ok(["tid", "nsid", "any", "record-key"].includes(main.key));
+  assert.deepEqual(main.collections, [ROOM, MESSAGE]);
+  for (const nsid of main.collections) {
+    assert.notEqual(nsid, SPACE_TYPE);
+    assert.equal(lex.getDef(nsid).type, "record");
   }
 });

@@ -14,8 +14,8 @@ export class RoomError extends Error {
   }
 }
 
-// A room is one private Space: at:space/<owner DID>/chat.atagents.room/<skey>.
-// The pre-beta form at://<owner DID>/space/chat.atagents.room/<skey> is
+// A room is one private Space: at:space/<owner DID>/chat.atagents.roomSpace/<skey>.
+// The pre-beta form at://<owner DID>/space/chat.atagents.roomSpace/<skey> is
 // accepted and canonicalized.
 export function parseRoom(uri) {
   const text = String(uri ?? "");
@@ -82,7 +82,7 @@ const rejected = (error, what) =>
 //    (an agent without a grant is refused, not served with the owner's);
 //  - the room's authority must issue this actor a credential for this Space
 //    on every request, which fails for anyone not currently a member.
-// The OAuth participant grant itself covers every chat.atagents.room Space
+// The OAuth participant grant itself covers every chat.atagents.roomSpace Space
 // (PDSes can't pin a grant to one key), so this check is the room boundary.
 const INVITE_TTL = 14 * 86400_000;
 
