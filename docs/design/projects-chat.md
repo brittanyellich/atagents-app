@@ -149,5 +149,7 @@ visible.
 
 - Resolved: the `boardSpace` policy allows member writes to any collection
   (Projects, on #16).
-- Is the `authority=*&skey=*` chat scope acceptable on Crate's consent screen?
+- Resolved: Crate's consent screen accepts `authority=*&skey=*`. Projects'
+  own member and agent grants already use it in production
+  (pds.crate.social and bsky.social members, since crate-projects #47).
 - Projects `unblock(item, evidence)` vs re-`claim`.
