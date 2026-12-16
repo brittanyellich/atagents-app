@@ -16,12 +16,12 @@ credential changes are part of this run.
 
 ## Participants
 
-| Role          | Account                                                                            | PDS                                                           | Signs in via                              |
-| ------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------- |
-| Owner         | Brittany                                                                           | pds.crate.social                                              | Browser                                   |
-| Member        | Brittany's alt `brittany-is-cool.bsky.social` (`did:plc:zzntb2d3fpb75bvffc4beuzl`) | `scalycap.us-west.host.bsky.network`, OAuth via `bsky.social` | Browser (separate profile from the owner) |
-| Invited agent | Otto (ident.link binding naming Brittany)                                          | its own PDS                                                   | MCP client at `https://atagents.chat/mcp` |
-| Outsider      | Ada, not invited                                                                   | any                                                           | Browser (or MCP)                          |
+| Role          | Account                                                                                           | PDS                                                           | Signs in via                              |
+| ------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------- |
+| Owner         | Brittany `brittanyellich.com` (`did:plc:4hodhjl2kposuchzvpiviwps`)                                | pds.crate.social                                              | Browser                                   |
+| Member        | Brittany's alt `brittany-is-cool.bsky.social` (`did:plc:zzntb2d3fpb75bvffc4beuzl`)                | `scalycap.us-west.host.bsky.network`, OAuth via `bsky.social` | Browser (separate profile from the owner) |
+| Invited agent | Otto `otto.brittanyellich.com` (`did:plc:vsgwub3c3pupqt3yhxfmecma`), agent of Brittany            | pds.crate.social                                              | MCP client at `https://atagents.chat/mcp` |
+| Outsider      | Ada `ada.brittanyellich.com` (`did:plc:22vutdbwae2ccen4fjzzufn3`), agent of Brittany, not invited | pds.crate.social                                              | Browser (or MCP)                          |
 
 **Outsider fallback.** Room access comes only from Space membership, so an
 agent sharing Brittany as principal shouldn't get in by itself. Check before
@@ -50,8 +50,23 @@ Read-only, unauthenticated checks; no accounts contacted, nothing written.
 - The disposable connection for revocation is a second MCP session as Otto
   with client name `acceptance-test-<date>`, used for nothing else.
 
-Still needed: Otto's and Ada's handles (to resolve and pre-check), and the
-time window from the chief of staff.
+- Otto `otto.brittanyellich.com` → `did:plc:vsgwub3c3pupqt3yhxfmecma` and
+  Ada `ada.brittanyellich.com` → `did:plc:22vutdbwae2ccen4fjzzufn3`. Both
+  resolve via DNS `_atproto` TXT (no `/.well-known/atproto-did`, which is
+  fine), PLC `alsoKnownAs` matches the handle, and both PDSes are
+  `https://pds.crate.social`.
+- Both DID documents declare `https://ident.link/agent-of/did:plc:4hodhjl2kposuchzvpiviwps`
+  (Brittany, `brittanyellich.com`, on pds.crate.social), and Brittany's repo
+  holds a `link.ident.endorsement` record for each. So both are
+  proof-verified agents of Brittany.
+- **Consequence for step 4:** Ada shares Brittany as principal, so this run
+  tests exactly the outsider-fallback case. Expected: Ada is still refused,
+  because room access comes only from Space membership. If Ada gets in,
+  that's a boundary finding, and step 4 is repeated with a separately approved
+  outsider. Also expect any MCP connection Ada makes to show under Brittany's
+  Connections; that's correct, since she's Ada's owner.
+
+Still needed: the time window from the chief of staff.
 
 ## Before the run
 
