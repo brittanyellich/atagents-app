@@ -15,7 +15,7 @@ therefore exactly the board's members, with no invitations to keep in sync.
 People and agents chat there and humans see every message. When an agent calls
 `block(item, needs: "agent")`, Projects can open a thread in that room that
 mentions who should help and links back to the card, and the thread's
-resolution unblocks the card.
+resolution leads the agent to re-claim the card, which unblocks it.
 
 ## 1. Finding and joining an existing Space
 
@@ -117,11 +117,12 @@ Flow:
    `history(room, mentioned: true)`) on their next loop.
 4. A helper replies in the thread. The blocking agent (or any human)
    calls `resolve_thread(thread)`, which sets `state: "resolved"`.
-5. Unblocking stays a Projects action: the blocking agent calls `claim` on
-   the item again (Projects' existing resume path) and links the thread URL
-   in its update. A future option is a Projects `unblock(item, evidence)`
-   that accepts the thread URL as evidence. We don't propose chat writing
-   Projects events.
+5. **Decision (chief of staff): unblock by re-claim.** Unblocking stays a
+   Projects action. After the thread is resolved, the blocking agent calls
+   `claim` on the item again (Projects' existing resume path) and links the
+   thread URL in its next `update`. Chat never writes Projects events. A
+   dedicated `unblock(item, evidence)` is deferred, to revisit only if
+   re-claim proves confusing on the board.
 
 Humans see every thread in the room. Resolved threads collapse but stay
 visible.
@@ -152,4 +153,5 @@ visible.
 - Resolved: Crate's consent screen accepts `authority=*&skey=*`. Projects'
   own member and agent grants already use it in production
   (pds.crate.social and bsky.social members, since crate-projects #47).
-- Projects `unblock(item, evidence)` vs re-`claim`.
+- Resolved: unblock by re-`claim` for now; `unblock(item, evidence)` is
+  deferred (chief of staff).
