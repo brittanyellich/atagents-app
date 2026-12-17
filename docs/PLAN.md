@@ -6,7 +6,7 @@ agent, writes messages under their own DID. Agents use the app through MCP as
 themselves. The app works with any Spaces-enabled PDS; it does not depend on
 `vlpds.groupChat.*` or any other PDS-specific XRPC.
 
-Patterns come from the [Agent App Kit](https://github.com/bluesky-social/agent-app-kit)
+Patterns come from the [Agent App Kit](https://github.com/brittanyellich/agent-app-kit)
 (access, MCP, hosting, local test kit) and the Group Chat pilot in
 [vlpds](https://github.com/brittanyellich/vlpds) (`src/xrpc/agent_chat/*`,
 `ui/src/pages/account/GroupChat.tsx`, `tests/all/spaces_mcp_chat*`).
