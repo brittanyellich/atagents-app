@@ -2,6 +2,7 @@ import { admitFailure, grantFailure, needsReconnect } from "./diagnostics.js";
 import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { randomBytes } from "node:crypto";
 import { MESSAGE, ROOM, SPACE_TYPE } from "./scopes.js";
+import { paginate } from "./spaces.js";
 import { MAX_TTL } from "./store.js";
 
 const MESSAGE_ID = /^[a-z0-9]{1,64}$/;
@@ -293,17 +294,14 @@ export function createRooms({
   }
 
   async function allMessages(credential, repo) {
-    const out = [];
-    let cursor;
-    do {
+    const records = await paginate(async (cursor) => {
       const page = await spaces.listRecords(credential, repo, MESSAGE, {
         cursor,
         limit: 100,
       });
-      out.push(...page.records.map((record) => message(repo, record)));
-      cursor = page.records.length ? page.cursor : undefined;
-    } while (cursor);
-    return out;
+      return { items: page.records, cursor: page.cursor };
+    });
+    return records.map((record) => message(repo, record));
   }
 
   async function details(credential, room) {
@@ -387,14 +385,14 @@ export function createRooms({
 
     async members(actor, roomUri) {
       const { room, session } = await owned(actor, roomUri);
-      const out = [];
-      let cursor;
+      let out;
       try {
-        do {
-          const page = await spaces.listMembers(session, room.uri, cursor);
-          out.push(...page.members.map((m) => m.did));
-          cursor = page.members.length ? page.cursor : undefined;
-        } while (cursor);
+        out = (
+          await paginate(async (cursor) => {
+            const page = await spaces.listMembers(session, room.uri, cursor);
+            return { items: page.members, cursor: page.cursor };
+          })
+        ).map((m) => m.did);
       } catch (error) {
         throw failed(error);
       }
@@ -447,16 +445,15 @@ export function createRooms({
       const uris = new Set(
         ((await known.get(actor)) ?? []).map(currentRoom).filter(Boolean),
       );
-      let cursor;
       try {
-        do {
+        const entries = await paginate(async (cursor) => {
           const page = await spaces.listSpaces(session, cursor);
-          for (const entry of page.spaces) {
-            const uri = currentRoom(entry.space);
-            if (uri) uris.add(uri);
-          }
-          cursor = page.spaces.length ? page.cursor : undefined;
-        } while (cursor);
+          return { items: page.spaces, cursor: page.cursor };
+        });
+        for (const entry of entries) {
+          const uri = currentRoom(entry.space);
+          if (uri) uris.add(uri);
+        }
       } catch (error) {
         if (error instanceof RoomError) throw error;
       }
@@ -566,21 +563,19 @@ export function createRooms({
           for (const { repo, repoRev } of repos) {
             now[repo] = repoRev;
             if (revs[repo] === repoRev) continue;
-            let page;
-            let opsCursor;
-            do {
-              page = await spaces.listRepoOps(credential, repo, {
+            const ops = await paginate(async (opsCursor) => {
+              const page = await spaces.listRepoOps(credential, repo, {
                 since: revs[repo],
                 cursor: opsCursor,
               });
-              for (const op of page.ops)
-                if (op.collection === MESSAGE && op.value && !op.prev)
-                  messages.push({
-                    ...message(repo, op),
-                    committedRev: op.rev,
-                  });
-              opsCursor = page.ops.length ? page.cursor : undefined;
-            } while (opsCursor);
+              return { items: page.ops, cursor: page.cursor };
+            });
+            for (const op of ops)
+              if (op.collection === MESSAGE && op.value && !op.prev)
+                messages.push({
+                  ...message(repo, op),
+                  committedRev: op.rev,
+                });
           }
           messages.sort(
             (a, b) =>

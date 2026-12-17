@@ -48,10 +48,14 @@ export async function connectAgent(origin, handle, approve) {
     authorize.headers.get("location"),
     origin,
   ).searchParams.get("transaction");
+  const consent = await go("/oauth/connect?transaction=" + transaction, {
+    headers: { cookie },
+  });
+  const csrf = (await consent.text()).match(/name="csrf" value="([\w-]+)"/)[1];
   const connect = await go("/oauth/connect", {
     method: "POST",
     headers: { cookie, origin },
-    body: new URLSearchParams({ transaction, actor: handle }),
+    body: new URLSearchParams({ transaction, csrf, actor: handle }),
   });
   assert.equal(connect.status, 303, await connect.text());
   const callback = await approve(new URL(connect.headers.get("location")));

@@ -102,11 +102,51 @@ export class OAuthState extends DurableObject {
   }
 }
 
+// The container proves a state request is its own (not a redirect it was
+// tricked into following) with a header derived from the signing key it
+// already holds. Must match stateToken() in src/cloud-store.js.
+const STATE_HEADER = "x-atagents-state";
+let stateToken;
+async function expectedStateToken(env) {
+  if (!env.ATPROTO_SIGNING_JWK) return;
+  stateToken ??= crypto.subtle
+    .digest(
+      "SHA-256",
+      new TextEncoder().encode(
+        "atagents.chat state-gateway v1\n" +
+          JSON.parse(env.ATPROTO_SIGNING_JWK).d,
+      ),
+    )
+    .then((digest) =>
+      [...new Uint8Array(digest)]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join(""),
+    )
+    .catch((error) => {
+      stateToken = undefined;
+      throw error;
+    });
+  return stateToken;
+}
+
+function sameToken(a, b) {
+  if (typeof a !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 export class StateGateway extends WorkerEntrypoint {
-  fetch(request) {
+  async fetch(request) {
     if (new URL(request.url).hostname !== STATE_HOST)
       return new Response(null, { status: 404 });
-    return this.env.OAUTH_STATE.getByName("atagents").fetch(request);
+    const expected = await expectedStateToken(this.env).catch(() => undefined);
+    if (!expected) return new Response(null, { status: 503 });
+    if (!sameToken(request.headers.get(STATE_HEADER), expected))
+      return new Response(null, { status: 403 });
+    const forwarded = new Request(request);
+    forwarded.headers.delete(STATE_HEADER);
+    return this.env.OAUTH_STATE.getByName("atagents").fetch(forwarded);
   }
 }
 

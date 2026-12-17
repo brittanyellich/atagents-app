@@ -131,10 +131,33 @@ async function connect(t, { identity, events } = {}) {
   }
   assert.ok(html.includes('for="actor">Agent handle'));
   assert.ok(html.includes('name="transaction" value="' + transaction + '"'));
+  // H1: the person sees who is asking and where access goes.
+  assert.ok(html.includes("<strong>Test Agent App</strong>"));
+  assert.ok(html.includes("(name not verified)"));
+  assert.ok(html.includes("<strong>127.0.0.1:5555</strong>"));
+  const csrf = html.match(/name="csrf" value="([\w-]+)"/)?.[1];
+  assert.ok(csrf, "the approve form carries a CSRF token");
+  for (const forged of [undefined, "x".repeat(43), "é".repeat(43)]) {
+    const refused = await go("/oauth/connect", {
+      method: "POST",
+      headers: { cookie, origin: "http://127.0.0.1" },
+      body: new URLSearchParams({
+        transaction,
+        actor: "agent.test",
+        ...(forged && { csrf: forged }),
+      }),
+    });
+    assert.equal(refused.status, 403, "approval needs the transaction's token");
+  }
+  assert.equal(atproto.requests.size, 0, "no authorization before consent");
   const retry = await go("/oauth/connect", {
     method: "POST",
     headers: { cookie, origin: "http://127.0.0.1" },
-    body: new URLSearchParams({ transaction, actor: 'bad"><script>' }),
+    body: new URLSearchParams({
+      transaction,
+      csrf,
+      actor: 'bad"><script>',
+    }),
   });
   assert.equal(retry.status, 400);
   const errorPage = await retry.text();
@@ -145,7 +168,7 @@ async function connect(t, { identity, events } = {}) {
   const form = await go("/oauth/connect", {
     method: "POST",
     headers: { cookie, origin: "http://127.0.0.1" },
-    body: new URLSearchParams({ transaction, actor: "@agent.test" }),
+    body: new URLSearchParams({ transaction, csrf, actor: "@agent.test" }),
   });
   assert.equal(form.status, 303);
   const [pdsRequest] = atproto.requests.values();

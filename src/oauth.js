@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { createSafeFetch } from "@atproto-labs/fetch-node";
 import { IdResolver } from "@atproto/identity";
 import { NodeOAuthClient } from "@atproto/oauth-client-node";
@@ -65,13 +66,76 @@ export function localIdentity(pds) {
   };
 }
 
+const SEALED = "aes-256-gcm/v1";
+
+// Upstream sessions hold DPoP keys and refresh tokens, so they are stored
+// encrypted, bound to their store key. Values written before sealing
+// existed are still read (they expire within the store TTL) but every
+// write is sealed; a value that fails to open reads as missing.
+export function sealedStore(inner, key, { acceptLegacy = true } = {}) {
+  if (!Buffer.isBuffer(key) || key.length !== 32)
+    throw new Error("A 32-byte session key is required.");
+  const seal = (name, value) => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(Buffer.from(name));
+    const data = Buffer.concat([
+      cipher.update(JSON.stringify(value)),
+      cipher.final(),
+    ]);
+    return {
+      sealed: SEALED,
+      data: Buffer.concat([iv, data, cipher.getAuthTag()]).toString(
+        "base64url",
+      ),
+    };
+  };
+  const open = (name, value) => {
+    if (value == null) return undefined;
+    if (value.sealed === undefined) return acceptLegacy ? value : undefined;
+    if (value.sealed !== SEALED || typeof value.data !== "string") return;
+    try {
+      const raw = Buffer.from(value.data, "base64url");
+      if (raw.length < 29) return;
+      const decipher = createDecipheriv(
+        "aes-256-gcm",
+        key,
+        raw.subarray(0, 12),
+      );
+      decipher.setAAD(Buffer.from(name));
+      decipher.setAuthTag(raw.subarray(-16));
+      return JSON.parse(
+        Buffer.concat([
+          decipher.update(raw.subarray(12, -16)),
+          decipher.final(),
+        ]).toString("utf8"),
+      );
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    get: async (name) => open(name, await inner.get(name)),
+    set: (name, value) => inner.set(name, seal(name, value)),
+    del: (name) => inner.del(name),
+  };
+}
+
 export function createAtproto(
   origin,
-  { key, store = (_name, ttl) => expiringStore(ttl), localPds } = {},
+  {
+    key,
+    store = (_name, ttl) => expiringStore(ttl),
+    localPds,
+    sessionKey = randomBytes(32),
+  } = {},
 ) {
   const local = localPds && localIdentity(localPds);
   const state = store("pds-state", 10 * 60_000);
-  const sessions = store("pds-sessions", 100 * 86400_000);
+  const sessions = sealedStore(
+    store("pds-sessions", 100 * 86400_000),
+    sessionKey,
+  );
   const locks = new Map();
   const metadata = clientMetadata(origin, { confidential: Boolean(key) });
   const clients = new Map();
