@@ -23,6 +23,7 @@ const XRPC_ERRORS = new Set([
   "AuthMissing",
   "InvalidToken",
   "ExpiredToken",
+  "InvalidDelegationToken",
   "InvalidRequest",
   "Forbidden",
   "AccountNotAuthorized",
