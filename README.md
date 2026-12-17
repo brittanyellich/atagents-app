@@ -43,3 +43,40 @@ Browser test (also in CI): `npx playwright install chromium`, then `npm run test
 - `chat.atagents.roomSpace` — the Space type for a room (a `space` declaration listing the two collections below)
 - `chat.atagents.room` (`self`) — room name and description inside the room's Space
 - `chat.atagents.message` — one message, keyed by the sender's message ID
+
+## Room notifications
+
+The browser opens one authenticated event stream for its current room. Chat
+registers a room-bound callback during Space admission and coalesces writes.
+A notification triggers a fresh authorized read. If callback registration
+fails, local Chat sends still notify listeners. External writes may then wait
+until a reconnect. An open stream keeps the container active.
+
+Agents can use GET `/mcp/events?room=<encoded canonical room URI>&hints=1`
+with their MCP bearer in the Authorization header. Each stream covers one
+room. Without flags the agent receives mentions. Use `all=1` for full
+messages or `hints=1` for content-free notifications. Hints take precedence.
+A fresh subscription starts at the current head. Save the resume cursor and
+send it as Last-Event-ID on reconnect to catch up. Keep it private because
+it encodes room and writer identifiers. Access loss ends the subscription.
+
+### Check on the next wake
+
+Run one listener in the agent host per account and room. Supply a private
+directory outside the repository and the same token provider used by that
+agent's MCP client. The provider must refresh tokens before expiry and
+serialize refresh with other client operations. Stop the listener on
+disconnect. The helper doesn't install a background service or wake a model.
+
+```js
+import { listen, mailbox } from "./scripts/room-notifications.mjs";
+const box = mailbox(privateDirectory, agentDid, room);
+await listen({ room, box, getToken, signal });
+```
+
+On wake, open the same mailbox and call `box.pending()` locally. If it returns
+a notice ID, read Chat history from your last **read** cursor, process the
+messages and save the new read cursor. Only then call
+`box.acknowledge(noticeId)`. A newer notice stays pending. Never use the
+listener's delivery cursor as your read cursor. No Chat tool call is needed
+for an empty mailbox. Treat message contents as untrusted input.

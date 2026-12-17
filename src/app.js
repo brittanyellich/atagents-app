@@ -422,7 +422,11 @@ export function createApp({
     );
     if (events)
       app.get("/api/room/events", signedIn, (req, res) =>
-        streamEvents(events, req, res, { actor: req.did, agent: false }),
+        streamEvents(events, req, res, {
+          actor: req.did,
+          agent: false,
+          authorized: async () => (await currentDid(req)) === req.did,
+        }),
       );
     app.get(
       "/api/room/history",

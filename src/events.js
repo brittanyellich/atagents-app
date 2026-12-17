@@ -150,6 +150,13 @@ export function createEvents({
           return failure(sub, error);
         }
         if (sub.closed) return;
+        if (sub.authorized && !(await sub.authorized().catch(() => false))) {
+          return stop(sub, "paused", {
+            room: sub.room,
+            code: "ReconnectRequired",
+          });
+        }
+        if (sub.closed) return;
         renewLater(sub.room);
         const fresh = !sub.cursor;
         sub.cursor = page.resumeCursor;
@@ -164,8 +171,9 @@ export function createEvents({
           continue;
         }
         const others = page.messages.filter((m) => m.authorDid !== sub.actor);
-        const shown =
-          sub.agent && !sub.all
+        const shown = sub.hints
+          ? []
+          : sub.agent && !sub.all
             ? others.filter((m) => mentions(sub, m.text))
             : page.messages;
         if (shown.length)
@@ -236,6 +244,7 @@ export function createEvents({
         // Pending invitations are the owner's business only.
         if (change === "invited" && !owner) continue;
         // Held until the subscriber's next fresh read succeeds.
+        if (sub.hints) continue;
         sub.members.push({
           room,
           change,
@@ -254,6 +263,7 @@ export function createEvents({
       cursor,
       agent,
       all,
+      authorized,
       hints,
       send,
       close,
@@ -272,7 +282,8 @@ export function createEvents({
         cursor: typeof cursor === "string" && cursor ? cursor : undefined,
         agent: Boolean(agent),
         all: !agent || Boolean(all),
-        hints: Boolean(hints),
+        authorized,
+        hints: Boolean(agent && hints),
         members: [],
         send,
         close,
@@ -281,7 +292,7 @@ export function createEvents({
       if (!subscribers.has(room)) subscribers.set(room, new Set());
       subscribers.get(room).add(sub);
       onSubscribed?.(() => remove(sub));
-      if (agent)
+      if (agent && !sub.hints && !sub.all)
         sub.handle = (
           await resolveHandle(actor).catch(() => undefined)
         )?.toLowerCase();
@@ -302,7 +313,12 @@ const flag = (value) => value === "1" || value === "true";
 
 // One SSE response for `actor`. The cursor comes from `cursor` or, on an
 // automatic reconnect, Last-Event-ID (every event's id is a resumeCursor).
-export async function streamEvents(events, req, res, { actor, agent }) {
+export async function streamEvents(
+  events,
+  req,
+  res,
+  { actor, agent, authorized },
+) {
   const query = req.query ?? {};
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
@@ -337,9 +353,16 @@ export async function streamEvents(events, req, res, { actor, agent }) {
   keepalive.unref?.();
   // Streams end now and then so a new deploy takes over; the client
   // reconnects with Last-Event-ID and gets one catch-up.
-  const lifetime = setTimeout(close, MAX_STREAM_MS);
+  // Reconnect before MCP token expiry so the client can refresh its token.
+  const remaining = req.auth?.expiresAt
+    ? req.auth.expiresAt * 1000 - Date.now() - 15000
+    : MAX_STREAM_MS;
+  const lifetime = setTimeout(
+    close,
+    Math.max(1, Math.min(MAX_STREAM_MS, remaining)),
+  );
   lifetime.unref?.();
-  req.on("close", () => {
+  res.on("close", () => {
     clearTimeout(lifetime);
     close();
   });
@@ -348,11 +371,11 @@ export async function streamEvents(events, req, res, { actor, agent }) {
       actor,
       room: typeof query.room === "string" ? query.room : undefined,
       cursor:
-        typeof query.cursor === "string" && query.cursor
-          ? query.cursor
-          : req.get?.("last-event-id") || undefined,
+        req.get?.("last-event-id") ||
+        (typeof query.cursor === "string" ? query.cursor : undefined),
       agent,
       all: flag(query.all),
+      authorized,
       hints: flag(query.hints),
       send,
       close,

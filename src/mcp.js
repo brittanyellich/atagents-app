@@ -397,6 +397,9 @@ export function installMcp(
     app.get("/mcp/events", (req, res) =>
       streamEvents(events, req, res, {
         actor: req.auth.extra.did,
+        authorized: async () =>
+          (await provider.verifyAccessToken(req.auth.token)).extra.did ===
+          req.auth.extra.did,
         agent: true,
       }),
     );

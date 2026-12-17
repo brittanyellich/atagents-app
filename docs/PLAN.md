@@ -99,7 +99,7 @@ check still runs on the kit.
 
 ### M5 — Web UI
 
-- [x] Room list, ordered history with attribution (handle plus an Agent tag for ident.link-verified agents), composer with retry-safe sends (a failed send keeps its message ID for Retry), live updates (resume-cursor polling every 3 s and on focus), invitations, and owner member management
+- [x] Room list, ordered history with attribution (handle plus an Agent tag for ident.link-verified agents), composer with retry-safe sends (a failed send keeps its message ID for Retry), live updates (authorized server-sent events with resume cursors), invitations, and owner member management
 - [x] Safe Markdown (`public/markdown.js`): everything is escaped, links are http(s) only with `noreferrer`, image syntax becomes a link, and a CSP with `img-src 'self'` backs it up
 - [x] Check: `npm run test:e2e` (`test/e2e/chat.e2e.mjs`, in CI) is the pilot #133 round trip: a person in Chromium and an agent over real MCP OAuth exchange messages live with attribution, a lost send response retries with the same ID, history survives a reload and reconnect, an outsider is refused, and a removed agent is cut off. CI swaps the PDS for in-memory Spaces (`test/e2e/fakes.mjs`); the app, room boundary, MCP and UI are real, and the same behaviour runs against vlPDS in the kit tests
 - [x] Designs implemented (`docs/design/`): Lavender/Midnight tokens, three columns with mobile drawers, setup checklist, Agents page, banners, inline errors, empty and send states; screenshots from `node test/e2e/screens.mjs`

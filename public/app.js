@@ -1,7 +1,6 @@
 import { escapeHtml, renderMarkdown } from "/markdown.js";
 
 const $ = (id) => document.getElementById(id);
-const POLL_MS = 3000;
 const GROUP_MS = 5 * 60_000;
 
 class ApiError extends Error {
@@ -72,11 +71,11 @@ const BANNERS = {
   },
   pds: {
     danger: true,
-    title: "Your PDS isn't responding.",
-    text: "Messages will send once it's back. We'll keep checking.",
+    title: "Live updates interrupted.",
+    text: "Trying to reconnect. Check any unsent messages before retrying.",
     action: "Try now",
     icon: "M12 9v4m0 4h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
-    run: () => poll(),
+    run: () => startStream(),
   },
 };
 let banner;
@@ -101,7 +100,7 @@ function showBanner(kind) {
 // Other rooms go through the server's own cooldown.
 let paused; // { uri, until, timer }
 function pause(error) {
-  stopPolling();
+  stopStream();
   endPause();
   showBanner("rate");
   const until = Date.now() + (error.retryAfter ?? 60) * 1000;
@@ -527,7 +526,7 @@ async function append(messages) {
       if (old.classList.contains("pending")) {
         sendState(item, "sent", "Sent");
         setTimeout(() => sendState(item), 2000);
-        // A pending message sat at the end; move it after the polled ones.
+        // A pending message sat at the end; move it after the incoming ones.
         list.append(item);
         group(item);
       }
@@ -572,7 +571,7 @@ function membersPlaceholder(text) {
 
 async function openRoom(uri) {
   if (paused && paused.uri !== uri) endPause();
-  stopPolling();
+  stopStream();
   showError();
   showPage("rooms");
   closeDrawer({ restore: false });
@@ -610,7 +609,7 @@ async function openRoom(uri) {
     $("no-messages").hidden = $("messages").children.length > 0;
     toBottom();
     loadRooms();
-    startPolling();
+    startStream();
   } catch (error) {
     // The person has moved on to another room; this answer is stale.
     if (current !== opening) return;
@@ -629,44 +628,85 @@ function highlightRoom() {
     else a.removeAttribute("aria-current");
 }
 
-async function poll() {
-  if (!current?.resume) return;
+// A stream belongs to one room. Reopen from the last rendered cursor after
+// network loss, including a deploy. Never run a history timer.
+let stream, reconnectTimer;
+function stopStream() {
+  clearTimeout(reconnectTimer);
+  stream?.close();
+  stream = undefined;
+}
+function startStream() {
+  stopStream();
   const room = current;
-  try {
-    const next = await api(
-      "/api/room/history?room=" +
-        encodeURIComponent(room.uri) +
-        "&cursor=" +
-        encodeURIComponent(room.resume),
-    );
-    if (room !== current) return;
-    clearBanner("pds");
-    room.resume = next.resumeCursor;
-    await append(next.messages);
-  } catch (error) {
-    if (room !== current) return;
-    if (error.code === "Unavailable") showBanner("pds");
-    if (error.code === "RateLimited") return pause(error);
-    if (error.status === 403) {
-      if (error.code === "ReconnectRequired") showBanner("reconnect");
-      stopPolling();
-      showError(error);
-    }
+  if (!room?.resume || paused || room.blocked) return;
+  const query = new URLSearchParams({ room: room.uri, cursor: room.resume });
+  const source = (stream = new EventSource("/api/room/events?" + query));
+  const active = () => source === stream && room === current;
+  function retry() {
+    if (!active()) return;
+    stopStream();
+    showBanner("pds");
+    const delay = room.retry || 2000;
+    room.retry = Math.min(delay * 2, 60000);
+    reconnectTimer = setTimeout(startStream, delay + Math.random() * 500);
+  }
+  source.onerror = retry;
+  let queue = Promise.resolve();
+  for (const type of [
+    "messages",
+    "ready",
+    "members",
+    "paused",
+    "access-lost",
+  ]) {
+    source.addEventListener(type, (event) => {
+      queue = queue
+        .then(async () => {
+          if (!active()) return;
+          const data = JSON.parse(event.data);
+          if (data.room && data.room !== room.uri) return;
+          if (type === "access-lost") {
+            stopStream();
+            room.blocked = true;
+            $("messages").replaceChildren();
+            $("room").hidden = true;
+            showError(new Error("You no longer have access to this room."));
+            return;
+          }
+          if (type === "paused") {
+            if (data.code === "RateLimited") return pause(data);
+            if (["Unavailable", "SlowClient"].includes(data.code))
+              return retry();
+            stopStream();
+            if (["GrantRequired", "ReconnectRequired"].includes(data.code))
+              return showBanner("reconnect");
+            showError(
+              new Error(
+                data.message ||
+                  "Live updates paused. Reopen the room to reconnect.",
+              ),
+            );
+            return;
+          }
+          if (type === "members") {
+            if (room.owner === me.did) await loadMembers();
+            return;
+          }
+          if (type === "messages") await append(data.messages);
+          if (!active()) return;
+          room.resume = data.resumeCursor;
+          room.retry = 0;
+          clearBanner("pds");
+        })
+        .catch(retry);
+    });
   }
 }
-
-let timer;
-function startPolling() {
-  stopPolling();
-  timer = setInterval(poll, POLL_MS);
-}
-function stopPolling() {
-  clearInterval(timer);
-}
-addEventListener("focus", () => {
-  if (banner !== "rate") poll();
+addEventListener("pagehide", stopStream);
+addEventListener("pageshow", (event) => {
+  if (event.persisted) startStream();
 });
-
 // --- Sending ----------------------------------------------------------------
 
 const newId = () =>
@@ -674,7 +714,7 @@ const newId = () =>
     (b % 36).toString(36),
   ).join("");
 
-// Pending messages sit at the end of the log until the poll returns them. A
+// Pending messages sit at the end of the log until the stream confirms them. A
 // failed send keeps its messageId; retrying resends the same ID and text,
 // which the server treats as the same message.
 async function send(draft) {
@@ -697,7 +737,7 @@ async function send(draft) {
       messageId: draft.messageId,
       text: draft.text,
     });
-    if (room === current) await poll();
+    if (room === current && !stream) startStream();
   } catch (error) {
     if (room === current) {
       if (error.code === "Unavailable") showBanner("pds");
@@ -950,7 +990,7 @@ function route() {
   const hash = location.hash.slice(1);
   if (hash.startsWith("room="))
     return openRoom(decodeURIComponent(hash.slice(5)));
-  stopPolling();
+  stopStream();
   closeDrawer({ restore: false });
   current = undefined;
   highlightRoom();

@@ -396,7 +396,7 @@ test("the browser event stream is the signed-in account's; Last-Event-ID resumes
   const { request, authorize } = await serve(t, fakeAtproto(), {}, events);
   assert.equal((await request("/api/room/events?room=r")).status, 401);
   await authorize("/signin", { handle: "alice.test" });
-  const res = await request("/api/room/events?room=r&all=0", {
+  const res = await request("/api/room/events?room=r&all=0&cursor=old", {
     headers: { "Last-Event-ID": "c1" },
   });
   assert.equal(res.status, 200);

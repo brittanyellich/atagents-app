@@ -338,7 +338,7 @@ test("concurrent subscriptions can't get past the limits", async () => {
   assert.equal(events.size(), 2);
 });
 
-test("hints count what an agent wasn't shown, even beside a mention", async () => {
+test("hints never include message bodies, even for direct mentions", async () => {
   const { events, write } = setup();
   const c = client(events, AGENT, { agent: true, hints: true });
   await c.ready;
@@ -346,8 +346,8 @@ test("hints count what an agent wasn't shown, even beside a mention", async () =
   write(BOB, "hi @agent.test");
   events.changed(ROOM, { change: "message" });
   await tick(20);
-  assert.equal(c.of("messages")[0].data.messages.length, 1);
-  assert.equal(c.of("pending")[0].data.count, 1);
+  assert.deepEqual(c.of("messages"), []);
+  assert.equal(c.of("pending")[0].data.count, 2);
 });
 
 test("a client that leaves during setup stops counting right away", async () => {
@@ -369,4 +369,24 @@ test("a client that leaves during setup stops counting right away", async () => 
   release();
   await pending;
   assert.equal(events.size(), 0);
+});
+
+test("a revoked connection stops delivery even when room membership survives", async () => {
+  const { events, write } = setup();
+  let valid = true;
+  const c = client(events, AGENT, {
+    agent: true,
+    hints: true,
+    all: true,
+    authorized: async () => valid,
+  });
+  await c.ready;
+  valid = false;
+  write(BOB, "new after disconnect");
+  events.changed(ROOM, { change: "message" });
+  await tick(25);
+  assert.equal(c.closed, true);
+  assert.deepEqual(c.of("pending"), []);
+  assert.deepEqual(c.of("messages"), []);
+  assert.equal(c.of("paused")[0].data.code, "ReconnectRequired");
 });
