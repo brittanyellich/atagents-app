@@ -355,20 +355,34 @@ test("a removed member is refused on the next read despite a 429 elsewhere", asy
   await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "NotMember" });
 });
 
-test("a 429 from the participant's own PDS is not an authority cooldown", async () => {
+test("a 429 from the participant's own PDS waits out its Retry-After for that actor", async () => {
   const { rooms, spaces, calls } = setup();
   const real = spaces.authorize;
-  spaces.authorize = async () => {
+  spaces.authorize = async (...args) => {
+    calls.push(["authorize", args[0].did, args[1]]);
     throw Object.assign(new Error("busy"), {
       step: "getDelegationToken",
       status: 429,
       retryAfter: 600,
     });
   };
-  await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "Unavailable" });
+  await assert.rejects(rooms.history(AGENT, ROOM_A), (error) => {
+    assert.equal(error.code, "RateLimited");
+    assert.ok(error.retryAfter > 590);
+    return true;
+  });
   spaces.authorize = real;
-  await rooms.history(AGENT, ROOM_A);
+  // Every room, any authority, for that actor: no upstream call.
+  await assert.rejects(rooms.history(AGENT, OTHER_ROOM), {
+    code: "RateLimited",
+  });
+  await assert.rejects(
+    rooms.send(AGENT, ROOM_B, { messageId: "m", text: "x" }),
+    { code: "RateLimited" },
+  );
   assert.equal(authorizes(calls).length, 1);
+  // Other actors aren't affected.
+  await rooms.history(OWNER, ROOM_A);
 });
 
 test("concurrent 429s keep the longest deadline", async () => {

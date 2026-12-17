@@ -96,13 +96,19 @@ export const cooldownSeconds = (retryAfter) =>
   Number.isFinite(retryAfter)
     ? Math.min(COOLDOWN_MAX, Math.max(COOLDOWN_MIN, Math.ceil(retryAfter)))
     : COOLDOWN_FALLBACK;
-// Only the authority's credential issuance is limited per authority. A 429
-// from the participant's own PDS (getDelegationToken) is that PDS being busy.
-const rateLimited = (error) =>
-  error?.step === "authorizeSpaceSync" &&
-  (error?.status === 429 || error?.error === "RateLimitExceeded");
-const busy = (error) =>
+const limitedBy = (error) =>
   error?.status === 429 || error?.error === "RateLimitExceeded";
+// Which deadline a 429 sets: the room authority's credential issuance is
+// limited per actor and authority; the participant's own PDS
+// (getDelegationToken) per actor, across every authority.
+const cooldownKey = (error, actor, authority) =>
+  !limitedBy(error)
+    ? undefined
+    : error.step === "authorizeSpaceSync"
+      ? actor + " " + authority
+      : error.step === "getDelegationToken"
+        ? actor + " pds"
+        : undefined;
 
 export function createRooms({ grants, spaces, store, resolve }) {
   const known = store("rooms-known", MAX_TTL);
@@ -185,15 +191,18 @@ export function createRooms({ grants, spaces, store, resolve }) {
 
   async function admitFresh(actor, room) {
     const session = await grant("participant", actor);
-    const key = actor + " " + room.authority;
-    const waiting = await cooldownUntil(key);
+    const waiting = Math.max(
+      (await cooldownUntil(actor + " pds")) ?? 0,
+      (await cooldownUntil(actor + " " + room.authority)) ?? 0,
+    );
     if (waiting) throw slowDown(waiting);
     let credential;
     try {
       credential = await spaces.authorize(session, room.uri, room.authority);
     } catch (error) {
       console.warn(JSON.stringify(admitFailure(error)));
-      if (rateLimited(error)) {
+      const key = cooldownKey(error, actor, room.authority);
+      if (key) {
         // Concurrent 429s never shorten the deadline: the longest wins, here
         // and in the store (one atomic max in the Durable Object).
         let until = Math.max(
@@ -208,7 +217,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
         cooling.set(key, until);
         throw slowDown(until);
       }
-      if (busy(error))
+      if (limitedBy(error))
         throw new RoomError(
           "Unavailable",
           "Your account's server is busy. Try again shortly.",
