@@ -32,7 +32,7 @@ Patterns come from the [Agent App Kit](https://github.com/brittanyellich/agent-a
 The vlpds pilot pinned each participant's OAuth grant to one Space. A
 portable app can't: PDSes accept only scopes declared word for word in client
 metadata, and metadata can't list rooms that don't exist yet. The participant
-grant here covers every `chat.atagents.room` Space (read, and create only
+grant here covers every `chat.atagents.roomSpace` Space (read, and create only
 `chat.atagents.message`). What we lose: a leaked participant token is no
 longer confined by the issuer to one room. What keeps the room boundary
 (`src/rooms.js`, `test/rooms.test.js`):
@@ -73,7 +73,7 @@ Each item is done when its check passes.
 ### M2 — Rooms on Spaces
 
 - [x] Create room = create private Space (memberspace policy) + `chat.atagents.room/self`, with the owner grant
-- [x] Open room by Space URI (`at:space/<did>/chat.atagents.room/<skey>`; the pre-beta `at://…/space/…` form is canonicalized); list = `listSpaces` (spaces written to or owned) plus rooms opened here
+- [x] Open room by Space URI (`at:space/<did>/chat.atagents.roomSpace/<skey>`; the pre-beta `at://…/space/…` form is canonicalized); list = `listSpaces` (spaces written to or owned) plus rooms opened here
 - [x] Send with message-ID record key: same ID + same text returns the stored CID, same ID + different text is `IdempotencyConflict`
 - [x] History merged across the writers the authority lists (`listWriters`), so records an outsider stages in their own repo never appear; `cursor` (`""` → `resumeCursor`, then only new messages via MAC-verified `listRepoOps`) and `pageCursor` (bounded per-writer scan)
 - [x] Check: `ATAGENTS_PDS=… npm run test:kit` (`test/kit/m2.kit.mjs`): two disposable humans exchange messages, retries are idempotent, page cursors cover every message once, an outsider can't read, open or post, and a member of one room is denied another

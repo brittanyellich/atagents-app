@@ -14,8 +14,8 @@ export class RoomError extends Error {
   }
 }
 
-// A room is one private Space: at:space/<owner DID>/chat.atagents.room/<skey>.
-// The pre-beta form at://<owner DID>/space/chat.atagents.room/<skey> is
+// A room is one private Space: at:space/<owner DID>/chat.atagents.roomSpace/<skey>.
+// The pre-beta form at://<owner DID>/space/chat.atagents.roomSpace/<skey> is
 // accepted and canonicalized.
 export function parseRoom(uri) {
   const text = String(uri ?? "");
@@ -34,6 +34,17 @@ export function parseRoom(uri) {
     authority: match[1],
     skey: match[3],
   };
+}
+
+// Old room references can outlive a change of Space type in durable storage.
+// Never reinterpret a legacy key as a different Space.
+function currentRoom(uri) {
+  try {
+    return parseRoom(uri).uri;
+  } catch (error) {
+    if (error.code !== "InvalidRoom") throw error;
+    return undefined;
+  }
 }
 
 const encode = (value) =>
@@ -82,7 +93,7 @@ const rejected = (error, what) =>
 //    (an agent without a grant is refused, not served with the owner's);
 //  - the room's authority must issue this actor a credential for this Space
 //    on every request, which fails for anyone not currently a member.
-// The OAuth participant grant itself covers every chat.atagents.room Space
+// The OAuth participant grant itself covers every chat.atagents.roomSpace Space
 // (PDSes can't pin a grant to one key), so this check is the room boundary.
 const INVITE_TTL = 14 * 86400_000;
 
@@ -311,15 +322,17 @@ export function createRooms({ grants, spaces, store, resolve }) {
       const out = [];
       for (const id of (await inbox.get(actor)) ?? []) {
         const invite = await invites.get(id);
-        if (invite?.did === actor)
-          out.push({ invite: id, room: invite.room, by: invite.by });
+        if (invite?.did !== actor) continue;
+        const room = currentRoom(invite.room);
+        if (room) out.push({ invite: id, room, by: invite.by });
       }
       return out;
     },
 
     async accept(actor, id) {
       const invite = typeof id === "string" ? await invites.get(id) : undefined;
-      if (!invite)
+      const room = invite && currentRoom(invite.room);
+      if (!room)
         throw new RoomError(
           "InviteNotFound",
           "That invitation expired or was used.",
@@ -337,7 +350,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
       let owner;
       try {
         owner = await grant("owner", invite.by);
-        await spaces.putMembers(owner, invite.room, [
+        await spaces.putMembers(owner, room, [
           { did: actor, read: true, write: true },
         ]);
       } catch (error) {
@@ -348,8 +361,8 @@ export function createRooms({ grants, spaces, store, resolve }) {
         actor,
         ((await inbox.get(actor)) ?? []).filter((i) => i !== id),
       );
-      await remember(actor, invite.room);
-      return { room: invite.room };
+      await remember(actor, room);
+      return { room };
     },
 
     async members(actor, roomUri) {
@@ -410,12 +423,17 @@ export function createRooms({ grants, spaces, store, resolve }) {
     // opened here by URI. Listing grants nothing; opening re-checks access.
     async list(actor) {
       const session = await grant("participant", actor);
-      const uris = new Set((await known.get(actor)) ?? []);
+      const uris = new Set(
+        ((await known.get(actor)) ?? []).map(currentRoom).filter(Boolean),
+      );
       let cursor;
       try {
         do {
           const page = await spaces.listSpaces(session, cursor);
-          for (const entry of page.spaces) uris.add(parseRoom(entry.space).uri);
+          for (const entry of page.spaces) {
+            const uri = currentRoom(entry.space);
+            if (uri) uris.add(uri);
+          }
           cursor = page.spaces.length ? page.cursor : undefined;
         } while (cursor);
       } catch (error) {

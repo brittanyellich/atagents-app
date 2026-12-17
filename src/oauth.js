@@ -3,7 +3,7 @@ import { IdResolver } from "@atproto/identity";
 import { NodeOAuthClient } from "@atproto/oauth-client-node";
 import { isValidDid, isValidHandle } from "@atproto/syntax";
 import { createIdentity } from "./identity.js";
-import { CLIENT_SCOPE, missingScopes } from "./scopes.js";
+import { CLIENT_SCOPE, missingScopes, SPACE_TYPE } from "./scopes.js";
 import { expiringStore } from "./store.js";
 
 // A failed OAuth return. `detail` holds raw values; only the allowlisting in
@@ -81,7 +81,12 @@ export function createAtproto(
   // room grant can then never replace another room's or the owner's grant.
   function client(purpose) {
     if (!clients.has(purpose)) {
-      const prefix = purpose + "|";
+      // A grant for the old Space type cannot authorize a roomSpace. Keep
+      // ordinary sign-in sessions intact and request fresh room consent.
+      const prefix =
+        purpose === "owner" || purpose === "participant"
+          ? purpose + "|" + SPACE_TYPE + "|"
+          : purpose + "|";
       clients.set(
         purpose,
         new NodeOAuthClient({
@@ -131,7 +136,12 @@ export function createAtproto(
         throw new Error("Enter an AT Protocol handle or DID.");
       return client(purpose).authorize(actor, {
         scope,
-        state: JSON.stringify({ appState, purpose, scope }),
+        state: JSON.stringify({
+          appState,
+          purpose,
+          scope,
+          spaceType: SPACE_TYPE,
+        }),
         signal: AbortSignal.timeout(15000),
       });
     },
@@ -139,7 +149,12 @@ export function createAtproto(
       // Check the browser binding before exchanging the upstream code.
       const saved = await state.get(params.get("state"));
       const requested = saved && JSON.parse(saved.appState);
-      if (!requested || !(await acceptsState(requested.appState)))
+      if (
+        !requested ||
+        (["owner", "participant"].includes(requested.purpose) &&
+          requested.spaceType !== SPACE_TYPE) ||
+        !(await acceptsState(requested.appState))
+      )
         throw authError("expired");
       if (params.get("error"))
         throw authError("issuer", { issuerError: params.get("error") });

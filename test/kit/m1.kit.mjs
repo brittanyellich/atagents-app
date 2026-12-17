@@ -113,6 +113,19 @@ for (const role of ["owner", "member"]) {
       ).getTokenInfo();
       assert.doesNotMatch(owner.scope, /authority=\*/);
 
+      const sessions = stores.get("pds-sessions");
+      for (const purpose of ["owner", "participant"]) {
+        assert.ok(
+          await sessions.get(
+            purpose + "|chat.atagents.roomSpace|" + account.did,
+          ),
+        );
+        assert.equal(
+          await sessions.get(purpose + "|" + account.did),
+          undefined,
+        );
+      }
+
       // Restart: a new app instance over the same storage keeps the session.
       const restarted = await boot(t);
       const again = await fetch(new URL("/api/session", restarted.origin), {

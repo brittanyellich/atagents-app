@@ -13,8 +13,8 @@ test("participant scope reads rooms and creates only messages", () => {
     PARTICIPANT,
     [
       "atproto",
-      "space:chat.atagents.room?authority=*&action=read",
-      "space:chat.atagents.room?authority=*&collection=chat.atagents.message&action=create",
+      "space:chat.atagents.roomSpace?authority=*&action=read",
+      "space:chat.atagents.roomSpace?authority=*&collection=chat.atagents.message&action=create",
     ].join(" "),
   );
   assert.doesNotMatch(PARTICIPANT, /manage|update|delete/);
@@ -30,7 +30,7 @@ test("owner setup is limited to the owner's own chat Spaces", () => {
   assert.match(OWNER_SETUP, /authority=self/);
   assert.match(OWNER_SETUP, /manage=create&manage=update$/);
   assert.doesNotMatch(OWNER_SETUP, /delete|\*/);
-  assert.match(CLIENT_SCOPE, /^atproto space:chat\.atagents\.room\?/);
+  assert.match(CLIENT_SCOPE, /^atproto space:chat\.atagents\.roomSpace\?/);
 });
 
 test("missingScopes lists what the issuer did not grant", () => {
@@ -42,7 +42,7 @@ test("missingScopes lists what the issuer did not grant", () => {
 test("missingScopes accepts the issuer's normalized owner grant", () => {
   const did = "did:plc:owner";
   const granted =
-    "atproto space:chat.atagents.room?authority=did:plc:owner&collection=chat.atagents.message&collection=chat.atagents.room&action=read&action=create&action=update&manage=create&manage=update";
+    "atproto space:chat.atagents.roomSpace?authority=did:plc:owner&collection=chat.atagents.message&collection=chat.atagents.room&action=read&action=create&action=update&manage=create&manage=update";
   assert.deepEqual(missingScopes(granted, OWNER_SETUP, did), []);
   assert.equal(missingScopes(granted, OWNER_SETUP, "did:plc:other").length, 1);
   assert.equal(

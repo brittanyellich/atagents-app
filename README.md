@@ -40,5 +40,6 @@ Browser test (also in CI): `npx playwright install chromium`, then `npm run test
 
 ## Records
 
+- `chat.atagents.roomSpace` — the Space type for a room (a `space` declaration listing the two collections below)
 - `chat.atagents.room` (`self`) — room name and description inside the room's Space
 - `chat.atagents.message` — one message, keyed by the sender's message ID

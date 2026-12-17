@@ -1,4 +1,4 @@
-export const SPACE_TYPE = "chat.atagents.room";
+export const SPACE_TYPE = "chat.atagents.roomSpace";
 export const ROOM = "chat.atagents.room";
 export const MESSAGE = "chat.atagents.message";
 

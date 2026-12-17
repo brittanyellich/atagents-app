@@ -105,7 +105,10 @@ test("a person grants access and creates a room in the browser", async () => {
   await alicePage.getByRole("button", { name: "Create room" }).click();
   await alicePage.getByRole("heading", { name: "Launch plan" }).waitFor();
   roomUri = await alicePage.locator("#room-uri").textContent();
-  assert.match(roomUri, /^at:space\/did:plc:alice\w*\/chat\.atagents\.room\//);
+  assert.match(
+    roomUri,
+    /^at:space\/did:plc:alice\w*\/chat\.atagents\.roomSpace\//,
+  );
   await alicePage
     .getByRole("navigation", { name: "Rooms" })
     .getByRole("link", { name: "Launch plan" })
@@ -316,7 +319,7 @@ test("a 429 pauses only its room; switching rooms resets the banner", async () =
   // whose button works.
   delete grant.limited;
   grant.refused = true;
-  const elsewhere = "at:space/did:plc:elsewhere/chat.atagents.room/x";
+  const elsewhere = "at:space/did:plc:elsewhere/chat.atagents.roomSpace/x";
   await rita.goto(origin + "/#room=" + encodeURIComponent(elsewhere));
   await rita.getByText("Reconnect to chat.", { exact: true }).waitFor();
   assert.equal(await action.isDisabled(), false);

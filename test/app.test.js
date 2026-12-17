@@ -229,7 +229,7 @@ test("room routes act as the signed-in account and map room errors", async (t) =
   const rooms = {
     async list(did) {
       calls.push(["list", did]);
-      return ["at:space/did:plc:o/chat.atagents.room/a"];
+      return ["at:space/did:plc:o/chat.atagents.roomSpace/a"];
     },
     async send(did, room, input) {
       calls.push(["send", did, room, input.messageId]);
@@ -244,7 +244,7 @@ test("room routes act as the signed-in account and map room errors", async (t) =
   assert.equal((await request("/api/rooms")).status, 401);
   await authorize("/signin", { handle: "alice.test" });
   assert.deepEqual(await (await request("/api/rooms")).json(), {
-    rooms: ["at:space/did:plc:o/chat.atagents.room/a"],
+    rooms: ["at:space/did:plc:o/chat.atagents.roomSpace/a"],
   });
   const sent = await request("/api/room/messages", {
     json: { room: "r", messageId: "m1", text: "hi", did: "did:plc:evil" },

@@ -5,8 +5,8 @@ import { expiringStore } from "../src/store.js";
 
 const OWNER = "did:plc:owner";
 const AGENT = "did:plc:agent";
-const ROOM_A = `at:space/${OWNER}/chat.atagents.room/a`;
-const ROOM_B = `at:space/${OWNER}/chat.atagents.room/b`;
+const ROOM_A = `at:space/${OWNER}/chat.atagents.roomSpace/a`;
+const ROOM_B = `at:space/${OWNER}/chat.atagents.roomSpace/b`;
 
 // Grants are stored per purpose and DID. The owner holds both an owner
 // setup grant and a participant grant; the agent holds only its own.
@@ -45,7 +45,7 @@ function setup({ agentGrant = true, createError, store } = {}) {
     async createSpace(session, skey) {
       calls.push(["createSpace", session.did]);
       if (createError) throw createError;
-      return `at:space/${session.did}/chat.atagents.room/${skey}`;
+      return `at:space/${session.did}/chat.atagents.roomSpace/${skey}`;
     },
     async putRecord(session, space, collection, rkey) {
       calls.push(["putRecord", session.did, collection, rkey]);
@@ -124,13 +124,13 @@ test("only chat room Space URIs are accepted", () => {
     skey: "a",
   });
   assert.equal(
-    parseRoom(`at://${OWNER}/space/chat.atagents.room/a`).uri,
+    parseRoom(`at://${OWNER}/space/chat.atagents.roomSpace/a`).uri,
     ROOM_A,
   );
   for (const uri of [
     `at:space/${OWNER}/other.type/a`,
-    `at:space/${OWNER}/chat.atagents.room/a/extra`,
-    `at:space/nope/chat.atagents.room/a`,
+    `at:space/${OWNER}/chat.atagents.roomSpace/a/extra`,
+    `at:space/nope/chat.atagents.roomSpace/a`,
     "",
   ])
     assert.throws(() => parseRoom(uri), { code: "InvalidRoom" });
@@ -185,7 +185,7 @@ test("creating a room needs both the chat and room setup grants", async () => {
   assert.equal(created.name, "Brittanys Room");
   assert.match(
     created.room,
-    /^at:space\/did:plc:owner\/chat\.atagents\.room\//,
+    /^at:space\/did:plc:owner\/chat\.atagents\.roomSpace\//,
   );
   assert.ok((await rooms.list(OWNER)).includes(created.room));
   assert.deepEqual(calls.slice(0, 2), [
@@ -231,7 +231,7 @@ test("a PDS refusal is passed on with its message", async () => {
   );
 });
 
-const OTHER_ROOM = "at:space/did:plc:other/chat.atagents.room/c";
+const OTHER_ROOM = "at:space/did:plc:other/chat.atagents.roomSpace/c";
 const limited = (retryAfter) =>
   Object.assign(new Error("limited"), {
     step: "authorizeSpaceSync",
@@ -485,4 +485,41 @@ test("a PDS cooldown raised during a room lookup prevents another admission", as
   release.resolve();
   await assert.rejects(pending, { code: "RateLimited" });
   assert.equal(calls, 1);
+});
+
+test("legacy rooms and invites cannot shadow or grant access to new Spaces", async () => {
+  const stores = new Map();
+  const { rooms, spaces, calls } = setup({
+    store(name, ttl) {
+      const value = expiringStore(ttl);
+      stores.set(name, value);
+      return value;
+    },
+  });
+  const legacy = ROOM_A.replace("roomSpace", "room");
+  stores.get("rooms-known").set(AGENT, [legacy, ROOM_B]);
+  spaces.listSpaces = async () => ({
+    spaces: [{ space: legacy }, { space: ROOM_A }],
+  });
+  assert.deepEqual(await rooms.list(AGENT), [ROOM_A, ROOM_B]);
+  stores.get("invite-inbox").set(AGENT, ["legacy"]);
+  stores.get("invites").set("legacy", { room: legacy, by: OWNER, did: AGENT });
+  assert.deepEqual(await rooms.invitations(AGENT), []);
+  await assert.rejects(rooms.accept(AGENT, "legacy"), {
+    code: "InviteNotFound",
+  });
+  await assert.rejects(rooms.open(AGENT, legacy), { code: "InvalidRoom" });
+  assert.deepEqual(calls, []);
+
+  stores.get("invite-inbox").set(AGENT, ["beta"]);
+  stores.get("invites").set("beta", {
+    room: "at://" + OWNER + "/space/chat.atagents.roomSpace/b",
+    by: OWNER,
+    did: AGENT,
+  });
+  assert.deepEqual(await rooms.invitations(AGENT), [
+    { invite: "beta", room: ROOM_B, by: OWNER },
+  ]);
+  assert.deepEqual(await rooms.accept(AGENT, "beta"), { room: ROOM_B });
+  assert.deepEqual(calls, [["put", OWNER, ROOM_B, [AGENT]]]);
 });
