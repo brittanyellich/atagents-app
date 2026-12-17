@@ -322,15 +322,17 @@ export function createRooms({ grants, spaces, store, resolve }) {
       const out = [];
       for (const id of (await inbox.get(actor)) ?? []) {
         const invite = await invites.get(id);
-        if (invite?.did === actor && currentRoom(invite.room))
-          out.push({ invite: id, room: invite.room, by: invite.by });
+        if (invite?.did !== actor) continue;
+        const room = currentRoom(invite.room);
+        if (room) out.push({ invite: id, room, by: invite.by });
       }
       return out;
     },
 
     async accept(actor, id) {
       const invite = typeof id === "string" ? await invites.get(id) : undefined;
-      if (!invite || !currentRoom(invite.room))
+      const room = invite && currentRoom(invite.room);
+      if (!room)
         throw new RoomError(
           "InviteNotFound",
           "That invitation expired or was used.",
@@ -348,7 +350,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
       let owner;
       try {
         owner = await grant("owner", invite.by);
-        await spaces.putMembers(owner, invite.room, [
+        await spaces.putMembers(owner, room, [
           { did: actor, read: true, write: true },
         ]);
       } catch (error) {
@@ -359,8 +361,8 @@ export function createRooms({ grants, spaces, store, resolve }) {
         actor,
         ((await inbox.get(actor)) ?? []).filter((i) => i !== id),
       );
-      await remember(actor, invite.room);
-      return { room: invite.room };
+      await remember(actor, room);
+      return { room };
     },
 
     async members(actor, roomUri) {

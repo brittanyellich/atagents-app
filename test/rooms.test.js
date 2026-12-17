@@ -510,4 +510,16 @@ test("legacy rooms and invites cannot shadow or grant access to new Spaces", asy
   });
   await assert.rejects(rooms.open(AGENT, legacy), { code: "InvalidRoom" });
   assert.deepEqual(calls, []);
+
+  stores.get("invite-inbox").set(AGENT, ["beta"]);
+  stores.get("invites").set("beta", {
+    room: "at://" + OWNER + "/space/chat.atagents.roomSpace/b",
+    by: OWNER,
+    did: AGENT,
+  });
+  assert.deepEqual(await rooms.invitations(AGENT), [
+    { invite: "beta", room: ROOM_B, by: OWNER },
+  ]);
+  assert.deepEqual(await rooms.accept(AGENT, "beta"), { room: ROOM_B });
+  assert.deepEqual(calls, [["put", OWNER, ROOM_B, [AGENT]]]);
 });
