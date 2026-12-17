@@ -88,14 +88,16 @@ test("a person grants access and creates a room in the browser", async () => {
       .isVisible(),
     true,
   );
-  await alicePage.getByRole("button", { name: "Connect to chat" }).click();
+  await alicePage
+    .getByRole("button", { name: "Connect to chat", exact: true })
+    .click();
   await alicePage.getByRole("button", { name: "Allow room setup" }).click();
   await alicePage.waitForFunction(
     () => !document.querySelector("#create-room button").disabled,
   );
   assert.equal(
     await alicePage
-      .getByRole("button", { name: "Connect to chat" })
+      .getByRole("button", { name: "Connect to chat", exact: true })
       .isVisible(),
     false,
   );
@@ -108,6 +110,32 @@ test("a person grants access and creates a room in the browser", async () => {
     .getByRole("navigation", { name: "Rooms" })
     .getByRole("link", { name: "Launch plan" })
     .waitFor();
+});
+
+test("a person reconnects chat without signing out or touching room setup", async () => {
+  const alice = (await pds.atproto.resolve("alice.test")).did;
+  const owner = pds.grant("owner", alice);
+  const before = pds.grant("participant", alice);
+  // The participant grant stops working; the owner grant is untouched.
+  before.refused = true;
+  await alicePage.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+  await alicePage.getByText("Reconnect to chat.", { exact: true }).waitFor();
+  assert.equal(pds.grant("participant", alice), before);
+  await alicePage
+    .getByRole("banner")
+    .getByRole("button", { name: "Reconnect to chat" })
+    .click();
+  await alicePage.getByRole("button", { name: "Sign out" }).waitFor();
+  await alicePage.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+  await alicePage.getByRole("heading", { name: "Launch plan" }).waitFor();
+  assert.notEqual(pds.grant("participant", alice), before);
+  assert.equal(pds.grant("owner", alice), owner);
+  assert.equal(
+    await alicePage
+      .getByText("Reconnect to chat.", { exact: true })
+      .isVisible(),
+    false,
+  );
 });
 
 test("the agent connects over MCP as itself and joins by invitation", async () => {
@@ -236,7 +264,9 @@ test("history survives a reload and reconnecting", async () => {
 
 test("an outsider can't open the room; a removed agent is cut off", async () => {
   const eve = await signIn("eve.test");
-  await eve.getByRole("button", { name: "Connect to chat" }).click();
+  await eve
+    .getByRole("button", { name: "Connect to chat", exact: true })
+    .click();
   await eve.getByLabel("Open by room URI").fill(roomUri);
   await eve.getByRole("button", { name: "Open", exact: true }).click();
   await eve.getByRole("heading", { name: "Room unavailable" }).waitFor();

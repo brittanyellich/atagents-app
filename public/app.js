@@ -52,6 +52,14 @@ const BANNERS = {
     icon: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
     run: () => (location.href = "/"),
   },
+  reconnect: {
+    danger: true,
+    title: "Reconnect to chat.",
+    text: "Your account's server stopped accepting atagents.chat's access. Reconnect to keep chatting.",
+    action: "Reconnect to chat",
+    icon: "M4 4v5h5M20 20v-5h-5M5.1 15a7 7 0 0 0 12.6 2M18.9 9A7 7 0 0 0 6.3 7",
+    run: () => $("reconnect-chat").requestSubmit(),
+  },
   pds: {
     danger: true,
     title: "Your PDS isn't responding.",
@@ -545,6 +553,7 @@ async function openRoom(uri) {
     showRoomShell("Room unavailable");
     $("room-uri").textContent = uri;
     membersPlaceholder("Open a room to see who's in it.");
+    if (error.code === "ReconnectRequired") showBanner("reconnect");
     showError(error);
   }
 }
@@ -573,6 +582,7 @@ async function poll() {
     if (room !== current) return;
     if (error.code === "Unavailable") showBanner("pds");
     if (error.status === 403) {
+      if (error.code === "ReconnectRequired") showBanner("reconnect");
       stopPolling();
       showError(error);
     }
@@ -885,6 +895,7 @@ function setupChecklist() {
   const chat = me.grants.participant;
   const owner = me.grants.owner;
   $("grants").hidden = chat && owner;
+  $("reconnect-chat").hidden = !chat;
   $("setup-count").textContent =
     (chat ? 1 : 0) + (owner ? 1 : 0) + " of 2 done";
   for (const [step, done] of [

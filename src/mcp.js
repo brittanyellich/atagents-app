@@ -394,6 +394,10 @@ const ERRORS = {
     "conversation_unavailable",
     "Reconnect this agent's account to atagents.chat.",
   ],
+  ReconnectRequired: [
+    "conversation_unavailable",
+    "Reconnect this agent's account to atagents.chat.",
+  ],
   NotMember: [
     "conversation_unavailable",
     "This agent is not a member of the room. Ask the room owner to invite it.",

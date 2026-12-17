@@ -35,6 +35,10 @@ const XRPC_ERRORS = new Set([
   "InternalServerError",
   "UpstreamFailure",
   "NotEnoughResources",
+  // DPoP resource-server errors (RFC 9449), as Crate returns them.
+  "invalid_token",
+  "invalid_dpop_proof",
+  "use_dpop_nonce",
 ]);
 
 const ERROR_NAMES = new Set([
@@ -46,7 +50,15 @@ const ERROR_NAMES = new Set([
   "OAuthResponseError",
   "TokenRefreshError",
   "TokenRevokedError",
+  "TokenInvalidError",
 ]);
+
+const OAUTH_ERROR_NAMES = new Set([
+  "TokenRefreshError",
+  "TokenRevokedError",
+  "TokenInvalidError",
+]);
+const PURPOSES = new Set(["owner", "participant"]);
 
 const CALLBACK_REASONS = new Set(["expired", "issuer", "exchange", "scope"]);
 export const ADMIT_STEPS = new Set([
@@ -93,5 +105,27 @@ export function admitFailure(error) {
     error: error?.error
       ? pick(XRPC_ERRORS, error.error)
       : pick(ERROR_NAMES, error?.name),
+  };
+}
+
+// The participant's own token was refused or couldn't be refreshed: only a new
+// grant fixes it. Anything else (not a member, timeouts, 5xx) is not this.
+export function needsReconnect(error) {
+  if (OAUTH_ERROR_NAMES.has(error?.name)) return true;
+  return (
+    error?.step === "getDelegationToken" &&
+    error?.status === 401 &&
+    ["invalid_token", "InvalidToken", "ExpiredToken"].includes(error?.error)
+  );
+}
+
+export function grantFailure(purpose, error) {
+  return {
+    event: "grant_restore_failed",
+    at: new Date().toISOString(),
+    purpose: pick(PURPOSES, purpose),
+    error: pick(ERROR_NAMES, error?.name),
+    oauthError: oauthError(error?.cause?.error ?? error?.error),
+    status: httpStatus(error?.cause?.status ?? error?.status),
   };
 }

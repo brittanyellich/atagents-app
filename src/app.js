@@ -349,6 +349,7 @@ export function createApp({
     OwnerGrantRequired: 403,
     PdsRejected: 422,
     NotMember: 403,
+    ReconnectRequired: 403,
     IdempotencyConflict: 409,
     Unavailable: 502,
   };

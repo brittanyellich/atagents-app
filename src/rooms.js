@@ -1,4 +1,4 @@
-import { admitFailure } from "./diagnostics.js";
+import { admitFailure, grantFailure, needsReconnect } from "./diagnostics.js";
 import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { randomBytes } from "node:crypto";
 import { MESSAGE, ROOM, SPACE_TYPE } from "./scopes.js";
@@ -104,7 +104,8 @@ export function createRooms({ grants, spaces, store, resolve }) {
     let session;
     try {
       session = await grants.restore(purpose, actor);
-    } catch {
+    } catch (error) {
+      console.warn(JSON.stringify(grantFailure(purpose, error)));
       session = undefined;
     }
     if (!session || session.did !== actor)
@@ -130,6 +131,13 @@ export function createRooms({ grants, spaces, store, resolve }) {
       credential = await spaces.authorize(session, room.uri, room.authority);
     } catch (error) {
       console.warn(JSON.stringify(admitFailure(error)));
+      // The grant is kept either way: reconnecting replaces it.
+      if (needsReconnect(error))
+        throw new RoomError(
+          "ReconnectRequired",
+          "Your chat connection stopped working. Reconnect to chat.",
+          { cause: error },
+        );
       throw new RoomError(
         "NotMember",
         "This account is not a member of the room.",
