@@ -169,7 +169,12 @@ export function createRooms({ grants, spaces, store, resolve }) {
           .then(() => cooldowns.get(key))
           .catch(() => undefined)
       )?.until;
-      if (Number.isFinite(until)) cooling.set(key, until);
+      // A concurrent admission may have raised the deadline during the read.
+      until = Math.max(
+        cooling.get(key) ?? 0,
+        Number.isFinite(until) ? until : 0,
+      );
+      if (until > Date.now()) cooling.set(key, until);
     }
     if (until > Date.now()) return until;
     cooling.delete(key);
@@ -212,8 +217,12 @@ export function createRooms({ grants, spaces, store, resolve }) {
         const stored = await Promise.resolve()
           .then(() => cooldowns.raise(key, { until }))
           .catch(() => undefined);
-        if (Number.isFinite(stored?.until))
-          until = Math.max(until, stored.until);
+        // Store replies can arrive out of order, including failures.
+        until = Math.max(
+          until,
+          cooling.get(key) ?? 0,
+          Number.isFinite(stored?.until) ? stored.until : 0,
+        );
         cooling.set(key, until);
         throw slowDown(until);
       }

@@ -407,3 +407,51 @@ test("concurrent 429s keep the longest deadline", async () => {
     error.retryAfter > 590 ? true : assert.fail(String(error.retryAfter)),
   );
 });
+
+for (const delayed of ["read", "raise", "failed read", "failed raise"]) {
+  test("a late " + delayed + " cannot shorten the live cooldown", async () => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const method = delayed.endsWith("read") ? "get" : "raise";
+    const store = (name, ttl) => {
+      const data = expiringStore(ttl);
+      if (name !== "space-cooldowns") return data;
+      const original = data[method];
+      let first = true;
+      data[method] = async (key, ...args) => {
+        const result = original(key, ...args);
+        if (key === AGENT + " " + OWNER && first) {
+          first = false;
+          started.resolve();
+          await release.promise;
+          if (delayed.startsWith("failed")) throw new Error("offline");
+        }
+        return result;
+      };
+      return data;
+    };
+    const { rooms, spaces } = setup({ store });
+    let calls = 0;
+    spaces.authorize = async () => {
+      calls++;
+      throw limited(method === "raise" && calls === 1 ? 10 : 600);
+    };
+    const send = (room, id) =>
+      rooms.send(AGENT, room, { messageId: id, text: "test" });
+    const pending = send(ROOM_A, "a").catch((error) => error);
+    // Both writes must pass admission before the first PATCH is visible.
+    const second = method === "raise" ? send(ROOM_B, "b") : undefined;
+    await started.promise;
+    await assert.rejects(
+      second ?? send(ROOM_B, "b"),
+      (e) => e.retryAfter > 590,
+    );
+    release.resolve();
+    assert.ok((await pending).retryAfter > 590);
+    await assert.rejects(
+      rooms.history(AGENT, ROOM_A),
+      (e) => e.retryAfter > 590,
+    );
+    assert.equal(calls, method === "raise" ? 2 : 1);
+  });
+}
