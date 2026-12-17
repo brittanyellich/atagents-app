@@ -153,6 +153,11 @@ export function fakePds(origin) {
         throw Object.assign(new SpaceError(401, "invalid_token"), {
           step: "getDelegationToken",
         });
+      if (session.limited)
+        throw Object.assign(new SpaceError(429, "RateLimitExceeded"), {
+          step: "authorizeSpaceSync",
+          retryAfter: session.limited,
+        });
       const s = space(uri);
       if (s.authority !== authority) throw new SpaceError(404, "SpaceNotFound");
       if (session.did !== authority && !s.members.has(session.did))

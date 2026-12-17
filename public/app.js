@@ -82,6 +82,7 @@ const BANNERS = {
 let banner;
 function showBanner(kind) {
   if (banner === "session") return;
+  if (kind !== "rate") endPause();
   banner = kind;
   const spec = BANNERS[kind];
   const el = $("banner");
@@ -92,16 +93,24 @@ function showBanner(kind) {
   $("banner-title").textContent = spec.title;
   $("banner-text").textContent = spec.text;
   $("banner-action").textContent = spec.action;
+  $("banner-action").disabled = false;
   $("banner-action").onclick = spec.run;
 }
-// A 429: the history loop stops, and the person can try once the server's
-// wait is over. Nothing retries on its own.
-let pausedUntil = 0;
+// A 429 pauses the room it happened in: its history loop stops, and the
+// person can try once the server's wait is over. Nothing retries on its own.
+// Other rooms go through the server's own cooldown.
+let paused; // { uri, until, timer }
 function pause(error) {
   stopPolling();
-  pausedUntil = Date.now() + (error.retryAfter ?? 60) * 1000;
+  endPause();
   showBanner("rate");
-  const at = new Date(pausedUntil).toLocaleTimeString([], {
+  const until = Date.now() + (error.retryAfter ?? 60) * 1000;
+  const state = { uri: current?.uri, until };
+  state.timer = setTimeout(() => {
+    if (paused === state) $("banner-action").disabled = false;
+  }, until - Date.now());
+  paused = state;
+  const at = new Date(until).toLocaleTimeString([], {
     hour: "numeric",
     minute: "2-digit",
   });
@@ -109,20 +118,27 @@ function pause(error) {
     "Your account's server is limiting room access. Try again after " +
     at +
     ".";
-  const button = $("banner-action");
-  button.disabled = true;
-  setTimeout(() => {
-    if (banner === "rate") button.disabled = false;
-  }, pausedUntil - Date.now());
+  $("banner-action").disabled = true;
+}
+function endPause() {
+  if (!paused) return;
+  clearTimeout(paused.timer);
+  paused = undefined;
+  $("banner-action").disabled = false;
+  if (banner === "rate") {
+    banner = undefined;
+    $("banner").hidden = true;
+  }
 }
 function retryAfterPause() {
-  if (Date.now() < pausedUntil || !current) return;
-  $("banner-action").disabled = false;
-  clearBanner("rate");
-  openRoom(current.uri);
+  if (!paused || Date.now() < paused.until) return;
+  const { uri } = paused;
+  endPause();
+  if (uri && uri === current?.uri) openRoom(uri);
 }
 
 function clearBanner(kind) {
+  if (kind === "rate") return endPause();
   if (banner === kind) {
     banner = undefined;
     $("banner").hidden = true;
@@ -552,6 +568,7 @@ function membersPlaceholder(text) {
 }
 
 async function openRoom(uri) {
+  if (paused && paused.uri !== uri) endPause();
   stopPolling();
   showError();
   showPage("rooms");
