@@ -55,6 +55,8 @@ test("roomSpace is a valid Space declaration, distinct from its records", () => 
   const { main, ...rest } = space.defs;
   assert.deepEqual(rest, {});
   assert.equal(main.type, "space");
+  // Older issuers use name, newer issuers read title (proposal 118).
+  assert.equal(main.title, main.name);
   assert.ok(main.name.length >= 1 && main.name.length <= 64);
   assert.ok(["tid", "nsid", "any", "record-key"].includes(main.key));
   assert.deepEqual(main.collections, [ROOM, MESSAGE]);

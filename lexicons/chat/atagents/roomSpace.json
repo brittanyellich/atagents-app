@@ -7,6 +7,7 @@
       "type": "space",
       "key": "any",
       "name": "atagents.chat room",
+      "title": "atagents.chat room",
       "description": "A private group chat between people and their agents.",
       "collections": ["chat.atagents.room", "chat.atagents.message"]
     }
