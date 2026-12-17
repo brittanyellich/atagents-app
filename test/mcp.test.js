@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { createApp } from "../src/app.js";
+import { serverInstructions } from "../src/agents.js";
+import { MCP_SCOPE } from "../src/mcp.js";
 import { RoomError } from "../src/rooms.js";
 import { PARTICIPANT } from "../src/scopes.js";
 
@@ -400,4 +402,63 @@ test("an agent's event stream is its own DID's, and needs the token", async (t) 
       },
     ],
   );
+});
+
+test("a 401 points to the protected-resource metadata, in the header and in plain words", async (t) => {
+  const { go } = await connect(t);
+  const meta = "http://127.0.0.1/.well-known/oauth-protected-resource/mcp";
+  for (const headers of [{}, { authorization: "Bearer nope-secret" }]) {
+    const res = await go("/mcp?codemode=false", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    assert.equal(res.status, 401);
+    const challenge = res.headers.get("www-authenticate");
+    assert.match(challenge, /^Bearer error="invalid_token"/);
+    assert.ok(challenge.includes(`resource_metadata="${meta}"`));
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const body = await res.json();
+    assert.equal(body.error, "invalid_token");
+    assert.equal(body.resource_metadata, meta);
+    assert.match(body.message, /Sign in first/);
+    const raw = JSON.stringify(body) + challenge;
+    assert.ok(!raw.includes("nope-secret") && !raw.includes("codemode"));
+  }
+  const events = await go("/mcp/events?room=r");
+  assert.equal(events.status, 401);
+  assert.ok(events.headers.get("www-authenticate").includes(meta));
+});
+
+test("the protected-resource metadata is served at the root and the path form alike", async (t) => {
+  const { go } = await connect(t);
+  const root = await go("/.well-known/oauth-protected-resource");
+  const path = await go("/.well-known/oauth-protected-resource/mcp");
+  assert.equal(root.status, 200);
+  const doc = await root.json();
+  assert.deepEqual(doc, await path.json());
+  assert.equal(doc.resource, "http://127.0.0.1/mcp");
+  assert.deepEqual(doc.scopes_supported, [MCP_SCOPE]);
+});
+
+test("initialize carries the agent rules: who may post, re-read first, never re-post", async (t) => {
+  const { rpc } = await connect(t);
+  const init = await (
+    await rpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "t", version: "1" },
+    })
+  ).json();
+  const text = init.result.instructions;
+  assert.equal(text, serverInstructions());
+  for (const needle of [
+    "current members may read or post",
+    "Re-read before posting",
+    "Never re-post after a timeout",
+    "same `messageId`",
+    "list_invitations",
+    "resource_metadata",
+  ])
+    assert.ok(text.includes(needle), needle);
 });

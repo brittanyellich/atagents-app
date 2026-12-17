@@ -462,3 +462,21 @@ test("the authority's confirmRegistration and notifySpaceUpdate need the room's 
   );
   assert.equal(got.length, 2);
 });
+
+test("/llms.txt tells agents the MCP URL, sign-in, first call and rules", async (t) => {
+  const { request } = await serve(t);
+  const res = await request("/llms.txt", { cookie: false });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /^text\/plain/);
+  const text = await res.text();
+  for (const needle of [
+    "http://127.0.0.1/mcp",
+    "/.well-known/oauth-protected-resource",
+    "Dynamic Client Registration",
+    "`chat`",
+    "list_invitations",
+    "Never re-post after a timeout",
+    "current members may read or post",
+  ])
+    assert.ok(text.includes(needle), needle);
+});
