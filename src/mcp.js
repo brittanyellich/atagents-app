@@ -144,6 +144,7 @@ export function installMcp(
     const known = await liveConnections(did);
     if (!known.some((entry) => entry.id === id)) return false;
     await families.del(id);
+    events?.disconnect("mcp:" + id);
     await connections.set(
       did,
       known.filter((entry) => entry.id !== id),
@@ -270,7 +271,10 @@ export function installMcp(
         (await access.get(token)) ?? (await refresh.get(token)) ?? undefined;
       if (!grant || grant.clientId !== client.client_id) return;
       const family = grant.extra?.family ?? grant.family;
-      if (family) await families.del(family);
+      if (family) {
+        await families.del(family);
+        events?.disconnect("mcp:" + family);
+      }
     },
   };
 
@@ -397,6 +401,7 @@ export function installMcp(
     app.get("/mcp/events", (req, res) =>
       streamEvents(events, req, res, {
         actor: req.auth.extra.did,
+        connection: "mcp:" + req.auth.extra.family,
         authorized: async () =>
           (await provider.verifyAccessToken(req.auth.token)).extra.did ===
           req.auth.extra.did,

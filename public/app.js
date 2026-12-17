@@ -577,6 +577,7 @@ async function openRoom(uri) {
   closeDrawer({ restore: false });
   const name = roomNames.get(uri) ?? "Room";
   showRoomShell(name);
+  $("composer").hidden = false;
   $("messages").replaceChildren();
   $("no-messages").hidden = true;
   $("new-messages").hidden = true;
@@ -651,7 +652,23 @@ function startStream() {
     room.retry = Math.min(delay * 2, 60000);
     reconnectTimer = setTimeout(startStream, delay + Math.random() * 500);
   }
-  source.onerror = retry;
+  source.onerror = async () => {
+    if (!active()) return;
+    // EventSource hides the HTTP status of a refused handshake.
+    if (source.readyState === EventSource.CLOSED) {
+      try {
+        const res = await fetch("/api/session");
+        if (!active()) return;
+        if (res.status === 401) {
+          stopStream();
+          return showBanner("session");
+        }
+      } catch {
+        /* Retry transport failures with backoff. */
+      }
+    }
+    retry();
+  };
   let queue = Promise.resolve();
   for (const type of [
     "messages",
@@ -670,7 +687,12 @@ function startStream() {
             stopStream();
             room.blocked = true;
             $("messages").replaceChildren();
-            $("room").hidden = true;
+            current = { uri: room.uri, blocked: true };
+            showRoomShell("Room unavailable");
+            $("composer").hidden = true;
+            $("new-messages").hidden = $("no-messages").hidden = true;
+            $("members").replaceChildren();
+            membersPlaceholder("Room access ended.");
             showError(new Error("You no longer have access to this room."));
             return;
           }
@@ -679,6 +701,7 @@ function startStream() {
             if (["Unavailable", "SlowClient"].includes(data.code))
               return retry();
             stopStream();
+            if (data.code === "SessionExpired") return showBanner("session");
             if (["GrantRequired", "ReconnectRequired"].includes(data.code))
               return showBanner("reconnect");
             showError(
@@ -760,7 +783,7 @@ async function send(draft) {
 $("composer").addEventListener("submit", (event) => {
   event.preventDefault();
   const text = $("text").value;
-  if (!text.trim()) return;
+  if (!text.trim() || current?.blocked) return;
   $("text").value = "";
   send({ messageId: newId(), text });
 });

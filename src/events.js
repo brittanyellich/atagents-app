@@ -18,6 +18,7 @@ const RENEW_MS = 50 * 60_000;
 const TOKEN_PREFIX = "v1.";
 
 const STOPS = {
+  InvalidCursor: "paused",
   NotMember: "access-lost",
   GrantRequired: "paused",
   ReconnectRequired: "paused",
@@ -233,6 +234,20 @@ export function createEvents({
       return true;
     },
 
+    // The single Chat container handles both logout and live subscriptions.
+    // Stop only the matching grant family or browser session, even at idle.
+    disconnect(connection) {
+      if (!connection) return;
+      for (const set of subscribers.values()) {
+        for (const sub of set)
+          if (sub.connection === connection)
+            stop(sub, "paused", {
+              room: sub.room,
+              code: sub.agent ? "ReconnectRequired" : "SessionExpired",
+            });
+      }
+    },
+
     changed(room, { change, did, invite }) {
       if (change === "message") return schedule(room);
       for (const sub of [...(subscribers.get(room) ?? [])]) {
@@ -263,6 +278,7 @@ export function createEvents({
       cursor,
       agent,
       all,
+      connection,
       authorized,
       hints,
       send,
@@ -282,6 +298,7 @@ export function createEvents({
         cursor: typeof cursor === "string" && cursor ? cursor : undefined,
         agent: Boolean(agent),
         all: !agent || Boolean(all),
+        connection,
         authorized,
         hints: Boolean(agent && hints),
         members: [],
@@ -317,7 +334,7 @@ export async function streamEvents(
   events,
   req,
   res,
-  { actor, agent, authorized },
+  { actor, agent, connection, authorized },
 ) {
   const query = req.query ?? {};
   res.writeHead(200, {
@@ -375,6 +392,7 @@ export async function streamEvents(
         (typeof query.cursor === "string" ? query.cursor : undefined),
       agent,
       all: flag(query.all),
+      connection,
       authorized,
       hints: flag(query.hints),
       send,

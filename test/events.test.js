@@ -390,3 +390,20 @@ test("a revoked connection stops delivery even when room membership survives", a
   assert.deepEqual(c.of("messages"), []);
   assert.equal(c.of("paused")[0].data.code, "ReconnectRequired");
 });
+
+test("logout closes just that idle connection without another history read", async () => {
+  const { events, calls } = setup();
+  const a = client(events, AGENT, { agent: true, connection: "mcp:a" });
+  const b = client(events, AGENT, { agent: true, connection: "mcp:b" });
+  const c = client(events, AGENT, { connection: "browser:c" });
+  await Promise.all([a.ready, b.ready, c.ready]);
+  const before = calls.length;
+  events.disconnect("mcp:a");
+  assert.equal(a.closed, true);
+  assert.equal(b.closed, false);
+  assert.equal(c.closed, false);
+  events.disconnect("browser:c");
+  assert.equal(c.of("paused")[0].data.code, "SessionExpired");
+  assert.equal(events.size(), 1);
+  assert.equal(calls.length, before);
+});

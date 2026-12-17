@@ -356,7 +356,10 @@ export function createApp({
 
   app.post("/signout", async (req, res) => {
     const sid = cookies(req).sid;
-    if (sid) await sessions.del(sid);
+    if (sid) {
+      await sessions.del(sid);
+      events?.disconnect("browser:" + sid);
+    }
     res.append("Set-Cookie", cookie("sid", "", 0));
     res.sendStatus(204);
   });
@@ -424,6 +427,7 @@ export function createApp({
       app.get("/api/room/events", signedIn, (req, res) =>
         streamEvents(events, req, res, {
           actor: req.did,
+          connection: "browser:" + cookies(req).sid,
           agent: false,
           authorized: async () => (await currentDid(req)) === req.did,
         }),
