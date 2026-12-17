@@ -319,7 +319,7 @@ test("a 429 pauses only its room; switching rooms resets the banner", async () =
   // whose button works.
   delete grant.limited;
   grant.refused = true;
-  const elsewhere = "at:space/did:plc:elsewhere/chat.atagents.room/x";
+  const elsewhere = "at:space/did:plc:elsewhere/chat.atagents.roomSpace/x";
   await rita.goto(origin + "/#room=" + encodeURIComponent(elsewhere));
   await rita.getByText("Reconnect to chat.", { exact: true }).waitFor();
   assert.equal(await action.isDisabled(), false);

@@ -32,7 +32,7 @@ Patterns come from the [Agent App Kit](https://github.com/brittanyellich/agent-a
 The vlpds pilot pinned each participant's OAuth grant to one Space. A
 portable app can't: PDSes accept only scopes declared word for word in client
 metadata, and metadata can't list rooms that don't exist yet. The participant
-grant here covers every `chat.atagents.room` Space (read, and create only
+grant here covers every `chat.atagents.roomSpace` Space (read, and create only
 `chat.atagents.message`). What we lose: a leaked participant token is no
 longer confined by the issuer to one room. What keeps the room boundary
 (`src/rooms.js`, `test/rooms.test.js`):

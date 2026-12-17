@@ -36,6 +36,17 @@ export function parseRoom(uri) {
   };
 }
 
+// Old room references can outlive a change of Space type in durable storage.
+// Never reinterpret a legacy key as a different Space.
+function currentRoom(uri) {
+  try {
+    return parseRoom(uri).uri;
+  } catch (error) {
+    if (error.code !== "InvalidRoom") throw error;
+    return undefined;
+  }
+}
+
 const encode = (value) =>
   Buffer.from(JSON.stringify(value)).toString("base64url");
 
@@ -311,7 +322,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
       const out = [];
       for (const id of (await inbox.get(actor)) ?? []) {
         const invite = await invites.get(id);
-        if (invite?.did === actor)
+        if (invite?.did === actor && currentRoom(invite.room))
           out.push({ invite: id, room: invite.room, by: invite.by });
       }
       return out;
@@ -319,7 +330,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
 
     async accept(actor, id) {
       const invite = typeof id === "string" ? await invites.get(id) : undefined;
-      if (!invite)
+      if (!invite || !currentRoom(invite.room))
         throw new RoomError(
           "InviteNotFound",
           "That invitation expired or was used.",
@@ -410,12 +421,17 @@ export function createRooms({ grants, spaces, store, resolve }) {
     // opened here by URI. Listing grants nothing; opening re-checks access.
     async list(actor) {
       const session = await grant("participant", actor);
-      const uris = new Set((await known.get(actor)) ?? []);
+      const uris = new Set(
+        ((await known.get(actor)) ?? []).map(currentRoom).filter(Boolean),
+      );
       let cursor;
       try {
         do {
           const page = await spaces.listSpaces(session, cursor);
-          for (const entry of page.spaces) uris.add(parseRoom(entry.space).uri);
+          for (const entry of page.spaces) {
+            const uri = currentRoom(entry.space);
+            if (uri) uris.add(uri);
+          }
           cursor = page.spaces.length ? page.cursor : undefined;
         } while (cursor);
       } catch (error) {

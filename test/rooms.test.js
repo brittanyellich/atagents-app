@@ -231,7 +231,7 @@ test("a PDS refusal is passed on with its message", async () => {
   );
 });
 
-const OTHER_ROOM = "at:space/did:plc:other/chat.atagents.room/c";
+const OTHER_ROOM = "at:space/did:plc:other/chat.atagents.roomSpace/c";
 const limited = (retryAfter) =>
   Object.assign(new Error("limited"), {
     step: "authorizeSpaceSync",
@@ -485,4 +485,29 @@ test("a PDS cooldown raised during a room lookup prevents another admission", as
   release.resolve();
   await assert.rejects(pending, { code: "RateLimited" });
   assert.equal(calls, 1);
+});
+
+test("legacy rooms and invites cannot shadow or grant access to new Spaces", async () => {
+  const stores = new Map();
+  const { rooms, spaces, calls } = setup({
+    store(name, ttl) {
+      const value = expiringStore(ttl);
+      stores.set(name, value);
+      return value;
+    },
+  });
+  const legacy = ROOM_A.replace("roomSpace", "room");
+  stores.get("rooms-known").set(AGENT, [legacy, ROOM_B]);
+  spaces.listSpaces = async () => ({
+    spaces: [{ space: legacy }, { space: ROOM_A }],
+  });
+  assert.deepEqual(await rooms.list(AGENT), [ROOM_A, ROOM_B]);
+  stores.get("invite-inbox").set(AGENT, ["legacy"]);
+  stores.get("invites").set("legacy", { room: legacy, by: OWNER, did: AGENT });
+  assert.deepEqual(await rooms.invitations(AGENT), []);
+  await assert.rejects(rooms.accept(AGENT, "legacy"), {
+    code: "InviteNotFound",
+  });
+  await assert.rejects(rooms.open(AGENT, legacy), { code: "InvalidRoom" });
+  assert.deepEqual(calls, []);
 });

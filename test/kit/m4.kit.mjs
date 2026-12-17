@@ -78,7 +78,7 @@ test(
       code: "WrongAccount",
     });
     const pending = await mcp("list_invitations", {});
-    assert.deepEqual(pending.invitations, [{ invite, room }]);
+    assert.deepEqual(pending.invitations, [{ invite, room, by: alice.did }]);
     assert.deepEqual(await mcp("accept_invitation", { invite }), { room });
     const sent = await mcp("send", {
       room,
