@@ -343,3 +343,82 @@ test("a 429 while sending pauses the room and keeps the message retryable", asyn
   await alicePage.getByText(/Not sent/).waitFor();
   delete grant.limited;
 });
+
+test("the signed-out landing page: navigation, sign-in CTAs and real links", async () => {
+  for (const viewport of [
+    { width: 1280, height: 860 },
+    { width: 390, height: 844 },
+  ]) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    const problems = [];
+    page.on("pageerror", (error) => problems.push(error.message));
+    // The session check's 401 is how the page knows it is signed out.
+    page.on("console", (m) => {
+      if (m.type() === "error" && !m.text().includes("401"))
+        problems.push(m.text());
+    });
+    await page.goto(origin);
+    const landing = page.getByRole("main");
+    await landing
+      .getByRole("heading", {
+        level: 1,
+        name: "Group chat for people and their agents.",
+      })
+      .waitFor();
+    // The app's own header is hidden; the landing page has its own.
+    assert.equal(await page.locator(".topbar").isVisible(), false);
+    for (const [name, id] of [
+      ["How it works", "how"],
+      ["Developers", "developers"],
+    ]) {
+      await page
+        .getByRole("navigation", { name: "Main" })
+        .getByRole("link", { name })
+        .click();
+      await page.waitForURL("**#" + id);
+      await page.waitForFunction((id) => {
+        const r = document.getElementById(id).getBoundingClientRect();
+        return r.top >= -2 && r.top < innerHeight;
+      }, id);
+    }
+    // Every sign-in call to action lands on the handle field.
+    for (const name of ["Sign in", "Start a room"]) {
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.getByRole("link", { name, exact: true }).first().click();
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.id),
+        "handle",
+      );
+    }
+    const hrefs = await page
+      .locator(".landing a")
+      .evaluateAll((links) => links.map((a) => a.getAttribute("href")));
+    assert.ok(!hrefs.includes("#") && !hrefs.some((h) => !h));
+    for (const href of hrefs.filter((h) => h.startsWith("#")))
+      assert.ok(await page.locator(href).count(), href);
+    assert.ok(
+      hrefs
+        .filter((h) => h.startsWith("http"))
+        .every((h) => h.startsWith("https://lexicon.garden/")),
+    );
+    assert.ok(
+      await page
+        .getByText("https://atagents.chat/mcp", { exact: true })
+        .isVisible(),
+    );
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - innerWidth,
+    );
+    assert.ok(overflow <= 0, `no sideways scroll at ${viewport.width}px`);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test("signing in from the landing page with any AT Protocol handle reaches the app", async () => {
+  const page = await signIn("eve.test");
+  assert.equal(await page.locator(".landing").isVisible(), false);
+  assert.equal(await page.locator(".topbar").isVisible(), true);
+  await page.close();
+});
