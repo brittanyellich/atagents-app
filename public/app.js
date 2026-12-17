@@ -9,6 +9,9 @@ class ApiError extends Error {
     super(body?.message ?? "Something went wrong on the server. Try again.");
     this.status = status;
     this.code = body?.error;
+    this.retryAfter = Number.isInteger(body?.retryAfter)
+      ? body.retryAfter
+      : undefined;
   }
 }
 
@@ -60,6 +63,13 @@ const BANNERS = {
     icon: "M4 4v5h5M20 20v-5h-5M5.1 15a7 7 0 0 0 12.6 2M18.9 9A7 7 0 0 0 6.3 7",
     run: () => $("reconnect-chat").requestSubmit(),
   },
+  rate: {
+    title: "Paused.",
+    text: "Your account's server is limiting room access.",
+    action: "Try again",
+    icon: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+    run: () => retryAfterPause(),
+  },
   pds: {
     danger: true,
     title: "Your PDS isn't responding.",
@@ -84,6 +94,34 @@ function showBanner(kind) {
   $("banner-action").textContent = spec.action;
   $("banner-action").onclick = spec.run;
 }
+// A 429: the history loop stops, and the person can try once the server's
+// wait is over. Nothing retries on its own.
+let pausedUntil = 0;
+function pause(error) {
+  stopPolling();
+  pausedUntil = Date.now() + (error.retryAfter ?? 60) * 1000;
+  showBanner("rate");
+  const at = new Date(pausedUntil).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  $("banner-text").textContent =
+    "Your account's server is limiting room access. Try again after " +
+    at +
+    ".";
+  const button = $("banner-action");
+  button.disabled = true;
+  setTimeout(() => {
+    if (banner === "rate") button.disabled = false;
+  }, pausedUntil - Date.now());
+}
+function retryAfterPause() {
+  if (Date.now() < pausedUntil || !current) return;
+  $("banner-action").disabled = false;
+  clearBanner("rate");
+  openRoom(current.uri);
+}
+
 function clearBanner(kind) {
   if (banner === kind) {
     banner = undefined;
@@ -554,6 +592,7 @@ async function openRoom(uri) {
     $("room-uri").textContent = uri;
     membersPlaceholder("Open a room to see who's in it.");
     if (error.code === "ReconnectRequired") showBanner("reconnect");
+    if (error.code === "RateLimited") return pause(error);
     showError(error);
   }
 }
@@ -581,6 +620,7 @@ async function poll() {
   } catch (error) {
     if (room !== current) return;
     if (error.code === "Unavailable") showBanner("pds");
+    if (error.code === "RateLimited") return pause(error);
     if (error.status === 403) {
       if (error.code === "ReconnectRequired") showBanner("reconnect");
       stopPolling();
@@ -591,12 +631,15 @@ async function poll() {
 
 let timer;
 function startPolling() {
+  stopPolling();
   timer = setInterval(poll, POLL_MS);
 }
 function stopPolling() {
   clearInterval(timer);
 }
-addEventListener("focus", () => poll());
+addEventListener("focus", () => {
+  if (banner !== "rate") poll();
+});
 
 // --- Sending ----------------------------------------------------------------
 

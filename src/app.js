@@ -350,6 +350,7 @@ export function createApp({
     PdsRejected: 422,
     NotMember: 403,
     ReconnectRequired: 403,
+    RateLimited: 429,
     IdempotencyConflict: 409,
     Unavailable: 502,
   };
@@ -364,9 +365,12 @@ export function createApp({
           message: "Something went wrong on atagents.chat. Try again.",
         });
       }
-      res
-        .status(ROOM_STATUS[error.code] ?? 400)
-        .json({ error: error.code, message: error.message });
+      if (error.retryAfter) res.set("Retry-After", String(error.retryAfter));
+      res.status(ROOM_STATUS[error.code] ?? 400).json({
+        error: error.code,
+        message: error.message,
+        ...(error.retryAfter && { retryAfter: error.retryAfter }),
+      });
     }
   };
   const text = (value) => (typeof value === "string" ? value : undefined);

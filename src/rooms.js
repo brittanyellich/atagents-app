@@ -86,10 +86,27 @@ const rejected = (error, what) =>
 // (PDSes can't pin a grant to one key), so this check is the room boundary.
 const INVITE_TTL = 14 * 86400_000;
 
+// A room authority's 429 for authorizeSpaceSync (Crate: 300 an hour per
+// account and authority, fixed window). Every room of that authority shares
+// the deadline, which is kept in the durable store so a restart honors it.
+const COOLDOWN_MIN = 5;
+const COOLDOWN_MAX = 3600;
+const COOLDOWN_FALLBACK = 60;
+export const cooldownSeconds = (retryAfter) =>
+  Number.isFinite(retryAfter)
+    ? Math.min(COOLDOWN_MAX, Math.max(COOLDOWN_MIN, Math.ceil(retryAfter)))
+    : COOLDOWN_FALLBACK;
+const rateLimited = (error) =>
+  error?.status === 429 || error?.error === "RateLimitExceeded";
+
 export function createRooms({ grants, spaces, store, resolve }) {
   const known = store("rooms-known", MAX_TTL);
   const invites = store("invites", INVITE_TTL);
   const inbox = store("invite-inbox", INVITE_TTL);
+  // { until } only: an absolute deadline, never a credential.
+  const cooldowns = store("space-cooldowns", (COOLDOWN_MAX + 60) * 1000);
+  const cooling = new Map(); // "actor authority" -> until (ms)
+  const inFlight = new Map(); // "actor space" -> pending read admission
 
   // Membership changes are made with the room authority's owner grant, and
   // only by that authority.
@@ -123,14 +140,62 @@ export function createRooms({ grants, spaces, store, resolve }) {
     if (!rooms.includes(uri)) await known.set(actor, [...rooms, uri]);
   }
 
-  async function admit(actor, roomUri) {
+  function slowDown(until) {
+    const seconds = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+    const error = new RoomError(
+      "RateLimited",
+      "Your account's server is limiting room access right now.",
+    );
+    error.retryAfter = seconds;
+    return error;
+  }
+
+  async function cooldownUntil(key) {
+    let until = cooling.get(key);
+    if (until === undefined) {
+      until = (
+        await Promise.resolve()
+          .then(() => cooldowns.get(key))
+          .catch(() => undefined)
+      )?.until;
+      if (Number.isFinite(until)) cooling.set(key, until);
+    }
+    if (until > Date.now()) return until;
+    cooling.delete(key);
+  }
+
+  // Reads share an admission already in flight for the same actor and room;
+  // nothing is kept once it settles. Writes always admit afresh.
+  async function admit(actor, roomUri, { share = false } = {}) {
     const room = parseRoom(roomUri);
+    if (!share) return admitFresh(actor, room);
+    const key = actor + " " + room.uri;
+    let pending = inFlight.get(key);
+    if (!pending) {
+      pending = admitFresh(actor, room).finally(() => inFlight.delete(key));
+      inFlight.set(key, pending);
+    }
+    return pending;
+  }
+
+  async function admitFresh(actor, room) {
     const session = await grant("participant", actor);
+    const key = actor + " " + room.authority;
+    const waiting = await cooldownUntil(key);
+    if (waiting) throw slowDown(waiting);
     let credential;
     try {
       credential = await spaces.authorize(session, room.uri, room.authority);
     } catch (error) {
       console.warn(JSON.stringify(admitFailure(error)));
+      if (rateLimited(error)) {
+        const until = Date.now() + cooldownSeconds(error.retryAfter) * 1000;
+        cooling.set(key, until);
+        await Promise.resolve()
+          .then(() => cooldowns.set(key, { until }))
+          .catch(() => {});
+        throw slowDown(until);
+      }
       // The grant is kept either way: reconnecting replaces it.
       if (needsReconnect(error))
         throw new RoomError(
@@ -319,7 +384,9 @@ export function createRooms({ grants, spaces, store, resolve }) {
     },
 
     async open(actor, roomUri) {
-      const { room, credential } = await admit(actor, roomUri);
+      const { room, credential } = await admit(actor, roomUri, {
+        share: true,
+      });
       await remember(actor, room.uri);
       return {
         room: room.uri,
@@ -381,7 +448,9 @@ export function createRooms({ grants, spaces, store, resolve }) {
     //    resumeCursor back returns only messages committed since.
     //  - pageCursor: "" starts a bounded scan; nextCursor continues it.
     async history(actor, roomUri, { cursor, pageCursor } = {}) {
-      const { room, credential } = await admit(actor, roomUri);
+      const { room, credential } = await admit(actor, roomUri, {
+        share: true,
+      });
       const repos = await writers(credential);
       try {
         if (typeof pageCursor === "string") {

@@ -25,6 +25,7 @@ test("admission failures log only the step, status and a known error", () => {
     "step",
     "status",
     "error",
+    "retryAfter",
   ]);
   assert.equal(line.step, "authorizeSpaceSync");
   assert.equal(line.status, 403);

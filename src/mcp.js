@@ -398,6 +398,10 @@ const ERRORS = {
     "conversation_unavailable",
     "Reconnect this agent's account to atagents.chat.",
   ],
+  RateLimited: [
+    "rate_limited",
+    "The room's server is limiting access. Wait retryAfter seconds, then retry once; don't retry sooner.",
+  ],
   NotMember: [
     "conversation_unavailable",
     "This agent is not a member of the room. Ask the room owner to invite it.",
@@ -440,7 +444,11 @@ export function createMcpServer(rooms, did) {
       } catch (error) {
         if (!(error instanceof RoomError)) throw error;
         const [code, hint] = ERRORS[error.code] ?? ["storage_error"];
-        const data = { code, ...(hint && { hint }) };
+        const data = {
+          code,
+          ...(hint && { hint }),
+          ...(error.retryAfter && { retryAfter: error.retryAfter }),
+        };
         return {
           isError: true,
           content: [{ type: "text", text: JSON.stringify(data) }],
