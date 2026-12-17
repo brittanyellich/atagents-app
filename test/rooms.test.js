@@ -455,3 +455,34 @@ for (const delayed of ["read", "raise", "failed read", "failed raise"]) {
     assert.equal(calls, method === "raise" ? 2 : 1);
   });
 }
+
+test("a PDS cooldown raised during a room lookup prevents another admission", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const store = (name, ttl) => {
+    const data = expiringStore(ttl);
+    if (name === "space-cooldowns") {
+      const get = data.get;
+      data.get = (key) => {
+        if (key !== AGENT + " " + OWNER) return get(key);
+        started.resolve();
+        return release.promise;
+      };
+    }
+    return data;
+  };
+  const { rooms, spaces } = setup({ store });
+  let calls = 0;
+  spaces.authorize = async () => {
+    calls++;
+    throw Object.assign(limited(600), { step: "getDelegationToken" });
+  };
+  const pending = rooms.history(AGENT, ROOM_A);
+  await started.promise;
+  await assert.rejects(rooms.history(AGENT, OTHER_ROOM), {
+    code: "RateLimited",
+  });
+  release.resolve();
+  await assert.rejects(pending, { code: "RateLimited" });
+  assert.equal(calls, 1);
+});

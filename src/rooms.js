@@ -196,11 +196,16 @@ export function createRooms({ grants, spaces, store, resolve }) {
 
   async function admitFresh(actor, room) {
     const session = await grant("participant", actor);
+    const participant = actor + " pds";
+    const authority = actor + " " + room.authority;
     const waiting = Math.max(
-      (await cooldownUntil(actor + " pds")) ?? 0,
-      (await cooldownUntil(actor + " " + room.authority)) ?? 0,
+      (await cooldownUntil(participant)) ?? 0,
+      (await cooldownUntil(authority)) ?? 0,
+      // Either deadline can advance while the lookups are pending.
+      cooling.get(participant) ?? 0,
+      cooling.get(authority) ?? 0,
     );
-    if (waiting) throw slowDown(waiting);
+    if (waiting > Date.now()) throw slowDown(waiting);
     let credential;
     try {
       credential = await spaces.authorize(session, room.uri, room.authority);
