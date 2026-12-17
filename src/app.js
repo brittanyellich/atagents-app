@@ -1,3 +1,4 @@
+import { callbackFailure } from "./diagnostics.js";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { installMcp } from "./mcp.js";
@@ -30,6 +31,14 @@ function cookies(req) {
       .map(([name, value]) => [name, decodeURIComponent(value)]),
   );
 }
+
+const CALLBACK_MESSAGES = {
+  expired: "Sign-in expired. Start again.",
+  issuer: "Your account's server declined the request.",
+  exchange: "Couldn't finish signing in. Try again.",
+  scope: "Approve the requested access.",
+  unknown: "Couldn't finish signing in. Try again.",
+};
 
 const escapeHtml = (text) =>
   String(text).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -201,18 +210,10 @@ export function createApp({
       }
       res.redirect(303, "/");
     } catch (error) {
-      const reason = error?.reason ?? "unknown";
-      console.warn(
-        JSON.stringify({
-          event: "oauth_callback_failed",
-          reason,
-          ...error?.detail,
-        }),
-      );
-      if (process.env.DEBUG_OAUTH) console.error(error);
-      const message = error?.reason
-        ? error.message
-        : "Couldn't finish signing in. Try again.";
+      const line = callbackFailure(error);
+      console.warn(JSON.stringify(line));
+      const { reason } = line;
+      const message = CALLBACK_MESSAGES[reason] ?? CALLBACK_MESSAGES.unknown;
       if (!String(req.headers.accept ?? "").includes("text/html"))
         return res
           .status(400)
