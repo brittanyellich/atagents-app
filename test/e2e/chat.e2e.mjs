@@ -465,11 +465,24 @@ test("the signed-out landing page: navigation, sign-in CTAs and real links", asy
     assert.ok(!hrefs.includes("#") && !hrefs.some((h) => !h));
     for (const href of hrefs.filter((h) => h.startsWith("#")))
       assert.ok(await page.locator(href).count(), href);
-    assert.ok(
-      hrefs
-        .filter((h) => h.startsWith("http"))
-        .every((h) => h.startsWith("https://lexicon.garden/")),
-    );
+    const footerLinks = [
+      "https://brittanyellich.com/",
+      "https://agentapps.at/",
+      "https://atproto.com/",
+      "https://github.com/brittanyellich/atagents-app",
+      "https://agentapps.at/apps/agent-chat.md",
+    ];
+    for (const url of footerLinks)
+      assert.equal(
+        await page.locator(`.landing footer a[href="${url}"]`).count(),
+        1,
+        url,
+      );
+    for (const url of hrefs.filter((h) => h.startsWith("http")))
+      assert.ok(
+        url.startsWith("https://lexicon.garden/") || footerLinks.includes(url),
+        url,
+      );
     assert.ok(
       await page
         .getByText("https://atagents.chat/mcp", { exact: true })
