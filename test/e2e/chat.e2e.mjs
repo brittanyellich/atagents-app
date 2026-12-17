@@ -21,7 +21,7 @@ before(async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
   pds = fakePds(origin);
-  for (const handle of ["alice.test", "eve.test", "helper.test"])
+  for (const handle of ["alice.test", "eve.test", "helper.test", "rita.test"])
     pds.addAccount(handle);
   const stores = new Map();
   const store = (name, ttl) => {
@@ -292,4 +292,37 @@ test("an outsider can't open the room; a removed agent is cut off", async () => 
       .code,
     "conversation_unavailable",
   );
+});
+
+test("a 429 pauses only its room; switching rooms resets the banner", async () => {
+  const rita = await signIn("rita.test");
+  await rita
+    .getByRole("button", { name: "Connect to chat", exact: true })
+    .click();
+  await rita.getByRole("button", { name: "Sign out" }).waitFor();
+  const did = (await pds.atproto.resolve("rita.test")).did;
+  const grant = pds.grant("participant", did);
+  grant.limited = 600;
+  await rita.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+  await rita.getByText("Paused.", { exact: true }).waitFor();
+  const action = rita.locator("#banner-action");
+  assert.equal(await action.textContent(), "Try again");
+  assert.equal(await action.isDisabled(), true);
+  assert.equal(
+    await rita.getByRole("alert").filter({ hasText: "not a member" }).count(),
+    0,
+  );
+  // Another authority isn't cooled; its refusal brings a different banner
+  // whose button works.
+  delete grant.limited;
+  grant.refused = true;
+  const elsewhere = "at:space/did:plc:elsewhere/chat.atagents.room/x";
+  await rita.goto(origin + "/#room=" + encodeURIComponent(elsewhere));
+  await rita.getByText("Reconnect to chat.", { exact: true }).waitFor();
+  assert.equal(await action.isDisabled(), false);
+  // Back in the cooled room, the server's cooldown still answers 429.
+  delete grant.refused;
+  await rita.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+  await rita.getByText("Paused.", { exact: true }).waitFor();
+  assert.equal(await action.isDisabled(), true);
 });

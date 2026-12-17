@@ -105,6 +105,9 @@ export function admitFailure(error) {
     error: error?.error
       ? pick(XRPC_ERRORS, error.error)
       : pick(ERROR_NAMES, error?.name),
+    retryAfter: Number.isInteger(error?.retryAfter)
+      ? Math.min(error.retryAfter, 86400)
+      : null,
   };
 }
 

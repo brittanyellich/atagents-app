@@ -9,6 +9,9 @@ class ApiError extends Error {
     super(body?.message ?? "Something went wrong on the server. Try again.");
     this.status = status;
     this.code = body?.error;
+    this.retryAfter = Number.isInteger(body?.retryAfter)
+      ? body.retryAfter
+      : undefined;
   }
 }
 
@@ -60,6 +63,13 @@ const BANNERS = {
     icon: "M4 4v5h5M20 20v-5h-5M5.1 15a7 7 0 0 0 12.6 2M18.9 9A7 7 0 0 0 6.3 7",
     run: () => $("reconnect-chat").requestSubmit(),
   },
+  rate: {
+    title: "Paused.",
+    text: "Your account's server is limiting room access.",
+    action: "Try again",
+    icon: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+    run: () => retryAfterPause(),
+  },
   pds: {
     danger: true,
     title: "Your PDS isn't responding.",
@@ -72,6 +82,7 @@ const BANNERS = {
 let banner;
 function showBanner(kind) {
   if (banner === "session") return;
+  if (kind !== "rate") endPause();
   banner = kind;
   const spec = BANNERS[kind];
   const el = $("banner");
@@ -82,9 +93,52 @@ function showBanner(kind) {
   $("banner-title").textContent = spec.title;
   $("banner-text").textContent = spec.text;
   $("banner-action").textContent = spec.action;
+  $("banner-action").disabled = false;
   $("banner-action").onclick = spec.run;
 }
+// A 429 pauses the room it happened in: its history loop stops, and the
+// person can try once the server's wait is over. Nothing retries on its own.
+// Other rooms go through the server's own cooldown.
+let paused; // { uri, until, timer }
+function pause(error) {
+  stopPolling();
+  endPause();
+  showBanner("rate");
+  const until = Date.now() + (error.retryAfter ?? 60) * 1000;
+  const state = { uri: current?.uri, until };
+  state.timer = setTimeout(() => {
+    if (paused === state) $("banner-action").disabled = false;
+  }, until - Date.now());
+  paused = state;
+  const at = new Date(until).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  $("banner-text").textContent =
+    "Your account's server is limiting room access. Try again after " +
+    at +
+    ".";
+  $("banner-action").disabled = true;
+}
+function endPause() {
+  if (!paused) return;
+  clearTimeout(paused.timer);
+  paused = undefined;
+  $("banner-action").disabled = false;
+  if (banner === "rate") {
+    banner = undefined;
+    $("banner").hidden = true;
+  }
+}
+function retryAfterPause() {
+  if (!paused || Date.now() < paused.until) return;
+  const { uri } = paused;
+  endPause();
+  if (uri && uri === current?.uri) openRoom(uri);
+}
+
 function clearBanner(kind) {
+  if (kind === "rate") return endPause();
   if (banner === kind) {
     banner = undefined;
     $("banner").hidden = true;
@@ -514,6 +568,7 @@ function membersPlaceholder(text) {
 }
 
 async function openRoom(uri) {
+  if (paused && paused.uri !== uri) endPause();
   stopPolling();
   showError();
   showPage("rooms");
@@ -554,6 +609,7 @@ async function openRoom(uri) {
     $("room-uri").textContent = uri;
     membersPlaceholder("Open a room to see who's in it.");
     if (error.code === "ReconnectRequired") showBanner("reconnect");
+    if (error.code === "RateLimited") return pause(error);
     showError(error);
   }
 }
@@ -581,6 +637,7 @@ async function poll() {
   } catch (error) {
     if (room !== current) return;
     if (error.code === "Unavailable") showBanner("pds");
+    if (error.code === "RateLimited") return pause(error);
     if (error.status === 403) {
       if (error.code === "ReconnectRequired") showBanner("reconnect");
       stopPolling();
@@ -591,12 +648,15 @@ async function poll() {
 
 let timer;
 function startPolling() {
+  stopPolling();
   timer = setInterval(poll, POLL_MS);
 }
 function stopPolling() {
   clearInterval(timer);
 }
-addEventListener("focus", () => poll());
+addEventListener("focus", () => {
+  if (banner !== "rate") poll();
+});
 
 // --- Sending ----------------------------------------------------------------
 

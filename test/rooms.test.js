@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRooms, parseRoom } from "../src/rooms.js";
+import { cooldownSeconds, createRooms, parseRoom } from "../src/rooms.js";
 import { expiringStore } from "../src/store.js";
 
 const OWNER = "did:plc:owner";
@@ -10,7 +10,7 @@ const ROOM_B = `at:space/${OWNER}/chat.atagents.room/b`;
 
 // Grants are stored per purpose and DID. The owner holds both an owner
 // setup grant and a participant grant; the agent holds only its own.
-function setup({ agentGrant = true, createError } = {}) {
+function setup({ agentGrant = true, createError, store } = {}) {
   const grants = new Map([
     ["owner|" + OWNER, { did: OWNER }],
     ["participant|" + OWNER, { did: OWNER }],
@@ -64,7 +64,7 @@ function setup({ agentGrant = true, createError } = {}) {
     rooms: createRooms({
       grants: { restore },
       spaces,
-      store: (_n, ttl) => expiringStore(ttl),
+      store: store ?? ((_n, ttl) => expiringStore(ttl)),
       resolve: async (actor) =>
         ({ "agent.test": { did: AGENT }, "eve.test": { did: "did:plc:eve" } })[
           actor
@@ -72,6 +72,7 @@ function setup({ agentGrant = true, createError } = {}) {
     }),
     members,
     calls,
+    spaces,
   };
 }
 
@@ -228,4 +229,128 @@ test("a PDS refusal is passed on with its message", async () => {
     setup({ createError: outage }).rooms.create(OWNER, { name: "Room" }),
     { code: "Unavailable" },
   );
+});
+
+const OTHER_ROOM = "at:space/did:plc:other/chat.atagents.room/c";
+const limited = (retryAfter) =>
+  Object.assign(new Error("limited"), {
+    step: "authorizeSpaceSync",
+    status: 429,
+    error: "RateLimitExceeded",
+    retryAfter,
+  });
+const authorizes = (calls) => calls.filter((c) => c[0] === "authorize");
+
+test("a 429 is RateLimited, not NotMember, and cools every room of that authority", async () => {
+  const { rooms, spaces, calls } = setup();
+  const real = spaces.authorize;
+  spaces.authorize = async (...args) => {
+    calls.push(["authorize", args[0].did, args[1]]);
+    throw limited(120);
+  };
+  await assert.rejects(rooms.history(AGENT, ROOM_A), (error) => {
+    assert.equal(error.code, "RateLimited");
+    assert.ok(error.retryAfter > 115 && error.retryAfter <= 120);
+    return true;
+  });
+  spaces.authorize = real;
+  // Same actor and authority, other room and other routes: no upstream call.
+  for (const call of [
+    () => rooms.history(AGENT, ROOM_B),
+    () => rooms.open(AGENT, ROOM_A),
+    () => rooms.send(AGENT, ROOM_A, { messageId: "m1", text: "hi" }),
+  ])
+    await assert.rejects(call(), { code: "RateLimited" });
+  assert.equal(authorizes(calls).length, 1);
+  // A different actor, or the same actor with another authority, isn't cooled.
+  await rooms.history(OWNER, ROOM_A);
+  await assert.rejects(rooms.history(AGENT, OTHER_ROOM), { code: "NotMember" });
+  assert.equal(authorizes(calls).length, 3);
+});
+
+test("the cooldown deadline survives a restart and holds no credential", async () => {
+  const stores = new Map();
+  const store = (name, ttl) => {
+    if (!stores.has(name)) stores.set(name, expiringStore(ttl));
+    return stores.get(name);
+  };
+  const first = setup({ store });
+  first.spaces.authorize = async () => {
+    throw limited(600);
+  };
+  await assert.rejects(first.rooms.history(AGENT, ROOM_A), {
+    code: "RateLimited",
+  });
+  const saved = stores.get("space-cooldowns").get(AGENT + " " + OWNER);
+  assert.deepEqual(Object.keys(saved), ["until"]);
+  const second = setup({ store });
+  await assert.rejects(second.rooms.history(AGENT, ROOM_B), (error) => {
+    assert.equal(error.code, "RateLimited");
+    assert.ok(error.retryAfter > 590);
+    return true;
+  });
+  assert.equal(authorizes(second.calls).length, 0);
+});
+
+test("Retry-After is clamped, with a fallback when it's missing", () => {
+  assert.equal(cooldownSeconds(undefined), 60);
+  assert.equal(cooldownSeconds(NaN), 60);
+  assert.equal(cooldownSeconds(0), 5);
+  assert.equal(cooldownSeconds(90.2), 91);
+  assert.equal(cooldownSeconds(10 ** 9), 3600);
+});
+
+test("concurrent reads share one admission; nothing is reused after it settles", async () => {
+  const { rooms, spaces, calls } = setup();
+  const real = spaces.authorize;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  spaces.authorize = async (...args) => {
+    await gate;
+    return real(...args);
+  };
+  const reads = [
+    rooms.history(AGENT, ROOM_A),
+    rooms.history(AGENT, ROOM_A),
+    rooms.open(AGENT, ROOM_A),
+  ];
+  const other = rooms.history(OWNER, ROOM_A);
+  release();
+  await Promise.all([...reads, other]);
+  assert.equal(authorizes(calls).length, 2); // one for the agent, one for the owner
+  await rooms.history(AGENT, ROOM_A);
+  assert.equal(authorizes(calls).length, 3);
+});
+
+test("sends never share an admission", async () => {
+  const { rooms, calls } = setup();
+  await Promise.all([
+    rooms.send(AGENT, ROOM_A, { messageId: "m1", text: "a" }),
+    rooms.send(AGENT, ROOM_A, { messageId: "m2", text: "b" }),
+    rooms.history(AGENT, ROOM_A),
+  ]);
+  assert.equal(authorizes(calls).length, 3);
+});
+
+test("a timeout doesn't cool down; the next request asks again", async () => {
+  const { rooms, spaces, calls } = setup();
+  const real = spaces.authorize;
+  spaces.authorize = async (...args) => {
+    calls.push(["authorize", args[0].did, args[1]]);
+    throw Object.assign(new Error("timeout"), {
+      name: "TimeoutError",
+      step: "authorizeSpaceSync",
+    });
+  };
+  await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "NotMember" });
+  spaces.authorize = real;
+  await rooms.history(AGENT, ROOM_A);
+  assert.equal(authorizes(calls).length, 2);
+});
+
+test("a removed member is refused on the next read despite a 429 elsewhere", async () => {
+  const { rooms, members } = setup();
+  await rooms.history(AGENT, ROOM_A);
+  members.get(ROOM_A).delete(AGENT);
+  await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "NotMember" });
 });

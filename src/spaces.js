@@ -18,6 +18,13 @@ export class SpaceError extends Error {
   }
 }
 
+// Retry-After from an untrusted server: whole seconds (an HTTP date or junk
+// gives undefined, and callers use their fallback).
+export function retryAfterSeconds(response) {
+  const value = response.headers?.get?.("retry-after");
+  return value && /^\d{1,10}$/.test(value.trim()) ? Number(value) : undefined;
+}
+
 async function parse(response) {
   const text = await response.text();
   let body;
@@ -26,7 +33,10 @@ async function parse(response) {
   } catch {
     body = {};
   }
-  if (!response.ok) throw new SpaceError(response.status, body);
+  if (!response.ok)
+    throw Object.assign(new SpaceError(response.status, body), {
+      retryAfter: retryAfterSeconds(response),
+    });
   return body;
 }
 
