@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import express from "express";
 import { chromium } from "playwright";
 import { createApp } from "../../src/app.js";
+import { createEvents } from "../../src/events.js";
 import { createRooms } from "../../src/rooms.js";
 import { expiringStore } from "../../src/store.js";
 import { connectAgent } from "./agent.mjs";
@@ -26,6 +27,7 @@ const store = (name, ttl) => {
   return stores.get(name);
 };
 const rooms = createRooms({
+  changed: (...args) => events.changed(...args),
   grants: pds.atproto,
   spaces: pds.spaces,
   store,
@@ -41,9 +43,12 @@ const identity = {
   profile: async () => null,
   avatar: async () => undefined,
 };
+const events = createEvents({ origin, rooms, secret: "screens" });
 const outer = express();
 outer.use(pds.router);
-outer.use(createApp({ origin, atproto: pds.atproto, rooms, store, identity }));
+outer.use(
+  createApp({ origin, atproto: pds.atproto, rooms, store, identity, events }),
+);
 server.on("request", outer);
 
 const approve = async (url) => {

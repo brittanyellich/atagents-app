@@ -58,7 +58,7 @@ function fakeRooms(calls) {
   };
 }
 
-async function connect(t, { identity } = {}) {
+async function connect(t, { identity, events } = {}) {
   const calls = [];
   const atproto = fakeAtproto();
   const server = createApp({
@@ -66,6 +66,7 @@ async function connect(t, { identity } = {}) {
     atproto,
     rooms: fakeRooms(calls),
     identity,
+    events,
   }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await new Promise((r) => server.once("listening", r));
@@ -328,4 +329,52 @@ test("an agent signed in as itself can disconnect its own connections", async (t
   });
   assert.equal(revoked.status, 204);
   assert.equal((await rpc("tools/list", {})).status, 401);
+});
+
+// The fake events backend records who subscribed, sends one event and ends.
+function fakeEvents(seen) {
+  return {
+    async subscribe(sub) {
+      seen.push({ ...sub, send: undefined, close: undefined });
+      sub.send("ready", { room: sub.room, resumeCursor: "c1" }, "c1");
+      sub.close();
+      return () => {};
+    },
+    registration: () => undefined,
+    confirm: () => undefined,
+    update: () => false,
+  };
+}
+
+test("an agent's event stream is its own DID's, and needs the token", async (t) => {
+  const seen = [];
+  const { go, tokens } = await connect(t, { events: fakeEvents(seen) });
+  const path = "/mcp/events?room=r&cursor=c0&all=1&hints=1&did=did:plc:evil";
+  assert.equal((await go(path)).status, 401);
+  const res = await go(path, {
+    headers: { authorization: "Bearer " + tokens.access_token },
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /^text\/event-stream/);
+  assert.match(await res.text(), /id: c1\nevent: ready\ndata: /);
+  assert.deepEqual(
+    seen.map(({ actor, room, cursor, agent, all, hints }) => ({
+      actor,
+      room,
+      cursor,
+      agent,
+      all,
+      hints,
+    })),
+    [
+      {
+        actor: AGENT,
+        room: "r",
+        cursor: "c0",
+        agent: true,
+        all: true,
+        hints: true,
+      },
+    ],
+  );
 });

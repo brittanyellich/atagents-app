@@ -121,7 +121,16 @@ const cooldownKey = (error, actor, authority) =>
         ? actor + " pds"
         : undefined;
 
-export function createRooms({ grants, spaces, store, resolve }) {
+// `notify(roomUri)` gives the push registration to carry on an admission
+// (or nothing); `changed(roomUri, change)` hears what happened in a room.
+export function createRooms({
+  grants,
+  spaces,
+  store,
+  resolve,
+  notify = () => undefined,
+  changed = () => {},
+}) {
   const known = store("rooms-known", MAX_TTL);
   const invites = store("invites", INVITE_TTL);
   const inbox = store("invite-inbox", INVITE_TTL);
@@ -219,7 +228,16 @@ export function createRooms({ grants, spaces, store, resolve }) {
     if (waiting > Date.now()) throw slowDown(waiting);
     let credential;
     try {
-      credential = await spaces.authorize(session, room.uri, room.authority);
+      const registration = notify(room.uri);
+      credential = await spaces
+        .authorize(session, room.uri, room.authority, registration)
+        .catch((error) => {
+          // The endpoint didn't confirm: still admit, without push.
+          if (!registration || error?.error !== "RegistrationNotConfirmed")
+            throw error;
+          console.warn(JSON.stringify({ event: "notify_not_confirmed" }));
+          return spaces.authorize(session, room.uri, room.authority);
+        });
     } catch (error) {
       console.warn(JSON.stringify(admitFailure(error)));
       const key = cooldownKey(error, actor, room.authority);
@@ -310,6 +328,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
       await invites.set(id, { room: room.uri, did: found.did, by: actor });
       const mine = (await inbox.get(found.did)) ?? [];
       await inbox.set(found.did, [...mine.filter((i) => i !== id), id]);
+      changed(room.uri, { change: "invited", did: found.did, invite: id });
       return {
         invite: id,
         room: room.uri,
@@ -362,6 +381,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
         ((await inbox.get(actor)) ?? []).filter((i) => i !== id),
       );
       await remember(actor, room);
+      changed(room, { change: "accepted", did: actor, invite: id });
       return { room };
     },
 
@@ -392,6 +412,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
       } catch (error) {
         throw failed(error);
       }
+      changed(room.uri, { change: "removed", did });
       return { room: room.uri, removed: did };
     },
 
@@ -477,6 +498,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
           messageId,
           record,
         );
+        changed(room.uri, { change: "message", did: actor });
         return { messageId, authorDid: actor, cid };
       } catch (error) {
         if (error.error !== "RecordAlreadyExists") throw failed(error);

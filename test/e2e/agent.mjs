@@ -81,5 +81,9 @@ export async function connectAgent(origin, handle, approve) {
   );
   const call = async (name, args = {}) =>
     (await client.callTool({ name, arguments: args })).structuredContent;
-  return { call, close: () => client.close() };
+  return {
+    call,
+    getToken: async () => access_token,
+    close: () => client.close(),
+  };
 }

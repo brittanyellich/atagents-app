@@ -1,3 +1,5 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createEvents } from "./events.js";
 import { createSafeFetch } from "@atproto-labs/fetch-node";
 import { JoseKey } from "@atproto/jwk-jose";
 import { createApp } from "./app.js";
@@ -29,17 +31,37 @@ const identity = createAgentIdentity({
 });
 const spaces = createSpaces({ resolve: atproto.resolve });
 
+// Room-bound notify tokens: a key derived from the signing key in the
+// cloud (no new secret), a random one locally.
+const notifySecret = key
+  ? createHash("sha256")
+      .update("atagents.chat notify-token v1\n")
+      .update(JSON.parse(process.env.ATPROTO_SIGNING_JWK).d)
+      .digest()
+  : randomBytes(32);
+let events;
+const rooms = createRooms({
+  grants: atproto,
+  spaces,
+  store,
+  resolve: atproto.resolve,
+  notify: (room) => events.registration(room),
+  changed: (room, change) => events.changed(room, change),
+});
+events = createEvents({
+  rooms,
+  origin,
+  secret: notifySecret,
+  resolveHandle: async (did) => (await atproto.resolve(did))?.handle,
+});
+
 createApp({
   origin,
   atproto,
-  rooms: createRooms({
-    grants: atproto,
-    spaces,
-    store,
-    resolve: atproto.resolve,
-  }),
+  rooms,
   store,
   identity,
+  events,
 }).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
   console.log("atagents.chat at " + origin),
 );

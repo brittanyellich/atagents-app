@@ -3,12 +3,17 @@
 // up live with agent attribution, the conversation survives a reload, and an
 // outsider and a removed agent are refused.
 // Usage: npm run test:e2e (runs in CI; needs `npx playwright install chromium`)
+import { mailbox, listen } from "../../scripts/room-notifications.mjs";
+import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import express from "express";
 import { chromium } from "playwright";
 import { createApp } from "../../src/app.js";
+import { createEvents } from "../../src/events.js";
 import { createRooms } from "../../src/rooms.js";
 import { expiringStore } from "../../src/store.js";
 import { connectAgent } from "./agent.mjs";
@@ -28,12 +33,16 @@ before(async () => {
     if (!stores.has(name)) stores.set(name, expiringStore(ttl));
     return stores.get(name);
   };
+  let events;
   const rooms = createRooms({
+    changed: (...args) => events.changed(...args),
+    notify: (room) => events.registration(room),
     grants: pds.atproto,
     spaces: pds.spaces,
     store,
     resolve: pds.atproto.resolve,
   });
+  events = createEvents({ rooms, origin, secret: "test-only", coalesceMs: 30 });
   const outer = express();
   outer.use(pds.router);
   // Stands in for ident.link: helper.test is alice.test's confirmed agent.
@@ -48,7 +57,7 @@ before(async () => {
     avatar: async () => undefined,
   };
   outer.use(
-    createApp({ origin, atproto: pds.atproto, rooms, store, identity }),
+    createApp({ origin, atproto: pds.atproto, rooms, store, identity, events }),
   );
   server.on("request", outer);
   browser = await chromium.launch();
@@ -115,13 +124,30 @@ test("a person grants access and creates a room in the browser", async () => {
     .waitFor();
 });
 
+test("an idle room has one live stream and makes no periodic history reads", async () => {
+  const paths = [];
+  const record = (request) => paths.push(new URL(request.url()).pathname);
+  alicePage.on("request", record);
+  const connected = alicePage.waitForResponse(
+    (r) => r.url().includes("/api/room/events?") && r.status() === 200,
+    { timeout: 5000 },
+  );
+  await alicePage.reload();
+  await connected;
+  await new Promise((resolve) => setTimeout(resolve, 3300));
+  alicePage.off("request", record);
+  assert.equal(paths.filter((p) => p === "/api/room/history").length, 1);
+  assert.equal(paths.filter((p) => p === "/api/room/events").length, 1);
+});
+
 test("a person reconnects chat without signing out or touching room setup", async () => {
   const alice = (await pds.atproto.resolve("alice.test")).did;
   const owner = pds.grant("owner", alice);
   const before = pds.grant("participant", alice);
   // The participant grant stops working; the owner grant is untouched.
   before.refused = true;
-  await alicePage.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+  // Re-open the existing room explicitly. Same-hash navigation makes no request.
+  await alicePage.reload();
   await alicePage.getByText("Reconnect to chat.", { exact: true }).waitFor();
   assert.equal(pds.grant("participant", alice), before);
   await alicePage
@@ -160,7 +186,26 @@ test("the agent connects over MCP as itself and joins by invitation", async () =
   );
 });
 
-test("browser to agent and back, live, with attribution", async () => {
+test("browser to agent and back, live, with attribution", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "chat-hints-"));
+  const box = mailbox(directory, "did:plc:helperxx", roomUri);
+  const controller = new AbortController();
+  const ready = Promise.withResolvers();
+  const listening = listen({
+    room: roomUri,
+    origin,
+    box,
+    getToken: agent.getToken,
+    signal: controller.signal,
+    onReady: ready.resolve,
+  });
+  listening.catch(ready.reject);
+  t.after(async () => {
+    controller.abort();
+    await listening;
+  });
+  await ready.promise;
+  assert.equal(box.pending(), undefined);
   const messages = alicePage.getByRole("list", { name: "Messages" });
   await alicePage
     .getByLabel("Message", { exact: true })
@@ -179,6 +224,23 @@ test("browser to agent and back, live, with attribution", async () => {
     text: "Sure:\n- intro\n- demo\n\n<img src=https://evil.test/x.png>",
   });
   assert.equal(sent.authorDid, "did:plc:helperxx");
+  for (let n = 0; n < 100 && !box.pending(); n++)
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  const notice = box.pending();
+  assert.ok(notice);
+  assert.equal(
+    mailbox(directory, "did:plc:helperxx", roomUri).pending(),
+    notice,
+  );
+  for (const file of readdirSync(directory)) {
+    const path = join(directory, file);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    assert.doesNotMatch(
+      readFileSync(path, "utf8"),
+      /agenda|Bearer|access_token/,
+    );
+  }
+  assert.ok(box.acknowledge(notice));
 
   const reply = messages.locator(":scope > li").filter({ hasText: "demo" });
   await reply.waitFor({ timeout: 10000 });
@@ -216,9 +278,12 @@ test("browser to agent and back, live, with attribution", async () => {
     text: "Sure:\n- intro\n- demo\n\n<img src=https://evil.test/x.png>",
   });
   assert.equal(again.cid, sent.cid);
+  assert.equal(box.pending(), undefined, "my own reply does not notify me");
 });
 
 test("a send whose response is lost retries with the same message ID", async () => {
+  // Disconnect delivery too, or push can confirm the write before Retry.
+  await alicePage.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   const bodies = [];
   let first = true;
   await alicePage.route("**/api/room/messages", async (route) => {
@@ -242,6 +307,9 @@ test("a send whose response is lost retries with the same message ID", async () 
     .filter({ hasText: "Thanks!" })
     .waitFor();
   await alicePage.unroute("**/api/room/messages");
+  await messages
+    .locator("li.pending")
+    .waitFor({ state: "detached", timeout: 5000 });
   assert.equal(bodies.length, 2);
   assert.equal(bodies[0].messageId, bodies[1].messageId);
   assert.equal(

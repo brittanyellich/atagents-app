@@ -43,9 +43,12 @@ function fakeAtproto({ approver = () => ALICE } = {}) {
   };
 }
 
-async function serve(t, atproto = fakeAtproto(), rooms) {
+async function serve(t, atproto = fakeAtproto(), rooms, events) {
   const origin = "http://127.0.0.1";
-  const server = createApp({ origin, atproto, rooms }).listen(0, "127.0.0.1");
+  const server = createApp({ origin, atproto, rooms, events }).listen(
+    0,
+    "127.0.0.1",
+  );
   t.after(() => server.close());
   await new Promise((resolve) => server.once("listening", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -378,4 +381,84 @@ test("Chat serves its theme marks, favicons and home screen icons", async (t) =>
     const png = Buffer.from(await res.arrayBuffer());
     assert.equal(png.readUInt32BE(16) + "x" + png.readUInt32BE(20), icon.sizes);
   }
+});
+
+test("the browser event stream is the signed-in account's; Last-Event-ID resumes", async (t) => {
+  const seen = [];
+  const events = {
+    async subscribe(sub) {
+      seen.push([sub.actor, sub.room, sub.cursor, sub.agent, sub.all]);
+      sub.send("ready", { room: sub.room, resumeCursor: "c2" }, "c2");
+      sub.close();
+      return () => {};
+    },
+  };
+  const { request, authorize } = await serve(t, fakeAtproto(), {}, events);
+  assert.equal((await request("/api/room/events?room=r")).status, 401);
+  await authorize("/signin", { handle: "alice.test" });
+  const res = await request("/api/room/events?room=r&all=0&cursor=old", {
+    headers: { "Last-Event-ID": "c1" },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(
+    await res.text(),
+    ': stream\n\nid: c2\nevent: ready\ndata: {"room":"r","resumeCursor":"c2"}\n\n',
+  );
+  assert.deepEqual(seen, [[ALICE, "r", "c1", false, false]]);
+});
+
+test("a refused subscription answers paused and ends", async (t) => {
+  const events = {
+    async subscribe() {
+      throw new RoomError("TooManyStreams", "Too many open streams.");
+    },
+  };
+  const { request, authorize } = await serve(t, fakeAtproto(), {}, events);
+  await authorize("/signin", { handle: "alice.test" });
+  const body = await (await request("/api/room/events?room=r")).text();
+  assert.match(body, /event: paused\ndata: \{"code":"TooManyStreams"/);
+});
+
+test("the authority's confirmRegistration and notifySpaceUpdate need the room's token", async (t) => {
+  const got = [];
+  const events = {
+    confirm: (body) => (body.token === "good" ? body.challenge : undefined),
+    update: (body) => (got.push(body), body.token === "good"),
+  };
+  const { request } = await serve(t, fakeAtproto(), {}, events);
+  const post = (nsid, json) =>
+    request("/xrpc/com.atproto.space." + nsid, {
+      method: "POST",
+      body: JSON.stringify(json),
+      headers: { "Content-Type": "application/json" },
+      cookie: false,
+    });
+  const ok = await post("confirmRegistration", {
+    space: "s",
+    token: "good",
+    challenge: "ch",
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { challenge: "ch" });
+  assert.equal(
+    (
+      await post("confirmRegistration", {
+        space: "s",
+        token: "bad",
+        challenge: "ch",
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await post("notifySpaceUpdate", { space: "s", token: "good", update: {} }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await post("notifySpaceUpdate", { space: "s", token: "bad", update: {} }))
+      .status,
+    400,
+  );
+  assert.equal(got.length, 2);
 });

@@ -2,6 +2,7 @@ import { callbackFailure } from "./diagnostics.js";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { installMcp } from "./mcp.js";
+import { streamEvents } from "./events.js";
 import { isValidDid } from "@atproto/syntax";
 import { RoomError } from "./rooms.js";
 import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
@@ -49,6 +50,7 @@ export function createApp({
   rooms,
   store = (_name, ttl) => expiringStore(ttl),
   identity,
+  events,
 }) {
   const app = express();
   const secure = origin.startsWith("https:");
@@ -90,6 +92,29 @@ export function createApp({
   // Agent accounts that connected over MCP, filed under each principal their
   // ident.link binding confirms, for the Agents page.
   const agentsOf = store("agents-of", MAX_TTL);
+
+  // A room authority calling back about its Space (no Origin, no session:
+  // the room-bound token in the body is the proof).
+  if (events) {
+    const notifyJson = express.json({ limit: "8kb" });
+    app.post(
+      "/xrpc/com.atproto.space.confirmRegistration",
+      notifyJson,
+      (req, res) => {
+        const challenge = events.confirm(req.body);
+        if (!challenge) return res.status(400).json({ error: "InvalidToken" });
+        res.json({ challenge });
+      },
+    );
+    app.post(
+      "/xrpc/com.atproto.space.notifySpaceUpdate",
+      notifyJson,
+      (req, res) =>
+        events.update(req.body)
+          ? res.sendStatus(200)
+          : res.status(400).json({ error: "InvalidToken" }),
+    );
+  }
   const mcp =
     rooms &&
     installMcp(app, {
@@ -97,6 +122,7 @@ export function createApp({
       atproto,
       rooms,
       store,
+      events,
       onConnect: async (did) => {
         const binding = await identity?.agentOf(did);
         for (const { did: principal } of binding?.principals ?? []) {
@@ -330,7 +356,10 @@ export function createApp({
 
   app.post("/signout", async (req, res) => {
     const sid = cookies(req).sid;
-    if (sid) await sessions.del(sid);
+    if (sid) {
+      await sessions.del(sid);
+      events?.disconnect("browser:" + sid);
+    }
     res.append("Set-Cookie", cookie("sid", "", 0));
     res.sendStatus(204);
   });
@@ -352,6 +381,7 @@ export function createApp({
     ReconnectRequired: 403,
     RateLimited: 429,
     IdempotencyConflict: 409,
+    TooManyStreams: 429,
     Unavailable: 502,
   };
   const roomRoute = (handler) => async (req, res) => {
@@ -393,6 +423,15 @@ export function createApp({
       signedIn,
       roomRoute((req) => rooms.open(req.did, text(req.query.room))),
     );
+    if (events)
+      app.get("/api/room/events", signedIn, (req, res) =>
+        streamEvents(events, req, res, {
+          actor: req.did,
+          connection: "browser:" + cookies(req).sid,
+          agent: false,
+          authorized: async () => (await currentDid(req)) === req.did,
+        }),
+      );
     app.get(
       "/api/room/history",
       signedIn,
