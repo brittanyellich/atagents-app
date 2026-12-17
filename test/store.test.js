@@ -59,3 +59,44 @@ test("the Worker's state gateway allows every store namespace", async () => {
   assert.ok(used.size > 0);
   for (const name of used) assert.ok(allowed.has(name), name);
 });
+
+const answering = (status, body) => async () =>
+  new Response(body ?? null, { status });
+
+test("a write is acknowledged only by the gateway's 204", async () => {
+  await cloudStore("rooms-known", MAX_TTL, answering(204)).set("k", 1);
+  for (const fetcher of [
+    answering(404),
+    answering(200, "{}"),
+    answering(201),
+    answering(500),
+    async () => {
+      throw new TypeError("connect ECONNREFUSED secret-host");
+    },
+  ])
+    await assert.rejects(
+      cloudStore("rooms-known", MAX_TTL, fetcher).set("k", 1),
+      { message: "Session storage unavailable." },
+    );
+});
+
+test("reads of a missing key and deletes of a gone key stay quiet", async () => {
+  assert.equal(
+    await cloudStore("rooms-known", MAX_TTL, answering(404)).get("k"),
+    undefined,
+  );
+  assert.equal(
+    await cloudStore("rooms-known", MAX_TTL, answering(404)).take("k"),
+    undefined,
+  );
+  assert.deepEqual(
+    await cloudStore("rooms-known", MAX_TTL, answering(200, "[1]")).get("k"),
+    [1],
+  );
+  await cloudStore("rooms-known", MAX_TTL, answering(404)).del("k");
+  await cloudStore("rooms-known", MAX_TTL, answering(204)).del("k");
+  await assert.rejects(
+    cloudStore("rooms-known", MAX_TTL, answering(500)).get("k"),
+    { message: "Session storage unavailable." },
+  );
+});

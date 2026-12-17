@@ -17,6 +17,9 @@
         <span class="signed-in-as"
           >Signed in as <strong id="me-handle"></strong
         ></span>
+        <form method="post" action="/connect/chat" id="reconnect-chat" hidden>
+          <button class="button">Reconnect to chat</button>
+        </form>
         <button id="signout" type="button" class="button">Sign out</button>
       </div>
       <a href="#" id="back-to-rooms" class="back" hidden>← Back to rooms</a>

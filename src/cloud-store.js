@@ -7,6 +7,7 @@ export function cloudStore(namespace, ttl, fetcher = fetch) {
   async function request(method, key, body) {
     if (typeof key !== "string") return;
     const hash = createHash("sha256").update(key).digest("hex");
+    const unavailable = () => new Error("Session storage unavailable.");
     const response = await fetcher(
       "http://atagents-state.internal/" + namespace + "/" + hash,
       {
@@ -18,9 +19,18 @@ export function cloudStore(namespace, ttl, fetcher = fetch) {
           headers: { "Content-Type": "application/json" },
         }),
       },
-    );
+    ).catch(() => {
+      throw unavailable();
+    });
+    // A write counts only once the gateway says it stored it (204).
+    if (method === "PUT") {
+      if (response.status !== 204) throw unavailable();
+      return;
+    }
+    // Deleting something already gone is fine; reads of a missing key are
+    // undefined.
     if (response.status === 404 || response.status === 204) return;
-    if (!response.ok) throw new Error("Session storage unavailable.");
+    if (!response.ok) throw unavailable();
     return response.json();
   }
   return {

@@ -148,6 +148,11 @@ export function fakePds(origin) {
       };
     },
     async authorize(session, uri, authority) {
+      // A refused access token, as the PDS answers once a grant stops working.
+      if (session.refused)
+        throw Object.assign(new SpaceError(401, "invalid_token"), {
+          step: "getDelegationToken",
+        });
       const s = space(uri);
       if (s.authority !== authority) throw new SpaceError(404, "SpaceNotFound");
       if (session.did !== authority && !s.members.has(session.did))
@@ -196,5 +201,6 @@ export function fakePds(origin) {
     ),
   );
 
-  return { atproto, spaces: fakeSpaces, router, addAccount };
+  const grant = (purpose, did) => sessions.get(purpose + "|" + did);
+  return { atproto, spaces: fakeSpaces, router, addAccount, grant };
 }
