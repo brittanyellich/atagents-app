@@ -128,6 +128,18 @@ export function createRooms({ grants, spaces, store, resolve }) {
     try {
       credential = await spaces.authorize(session, room.uri, room.authority);
     } catch (error) {
+      // Redacted: step, HTTP status and XRPC error name only; never tokens.
+      console.warn(
+        JSON.stringify({
+          event: "space_authorize_failed",
+          actor,
+          space: room.uri,
+          step: error?.step ?? "unknown",
+          status: error?.status ?? null,
+          error: error?.error ?? error?.name ?? null,
+          message: String(error?.message ?? "").slice(0, 200),
+        }),
+      );
       throw new RoomError(
         "NotMember",
         "This account is not a member of the room.",

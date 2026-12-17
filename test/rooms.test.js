@@ -27,6 +27,9 @@ function setup({ agentGrant = true, createError } = {}) {
       if (!members.get(space)?.has(session.did))
         throw Object.assign(new Error("denied"), {
           code: "AccountNotAuthorized",
+          step: "authorizeSpaceSync",
+          status: 403,
+          error: "AccountNotAuthorized",
         });
       return { did: session.did, space };
     },
@@ -228,4 +231,22 @@ test("a PDS refusal is passed on with its message", async () => {
     setup({ createError: outage }).rooms.create(OWNER, { name: "Room" }),
     { code: "Unavailable" },
   );
+});
+
+test("a failed admission logs a redacted reason", async (t) => {
+  const lines = [];
+  t.mock.method(console, "warn", (line) => lines.push(JSON.parse(line)));
+  const { rooms } = setup();
+  await assert.rejects(rooms.history(AGENT, ROOM_B), { code: "NotMember" });
+  assert.deepEqual(lines, [
+    {
+      event: "space_authorize_failed",
+      actor: AGENT,
+      space: ROOM_B,
+      step: "authorizeSpaceSync",
+      status: 403,
+      error: "AccountNotAuthorized",
+      message: "denied",
+    },
+  ]);
 });
