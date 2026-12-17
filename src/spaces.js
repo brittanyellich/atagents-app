@@ -80,7 +80,7 @@ export async function paginate(
 }
 
 // A repo host must not point at this deployment's private network names.
-export function checkPds(pds) {
+export function checkPds(pds, { allowHttp = false } = {}) {
   let url;
   try {
     url = new URL(pds);
@@ -88,7 +88,7 @@ export function checkPds(pds) {
     throw new SpaceError(502, { error: "UnknownRepo" });
   }
   if (
-    !["https:", "http:"].includes(url.protocol) ||
+    !(url.protocol === "https:" || (allowHttp && url.protocol === "http:")) ||
     url.username ||
     url.password ||
     /(^|\.)internal\.?$/i.test(url.hostname)
@@ -126,7 +126,12 @@ const bytes = (value) => Uint8Array.from(Buffer.from(value.$bytes, "base64"));
 // uses it. Calls an account makes go through its OAuth session; reads of a
 // room's data use a Space credential the room's authority issues, signed
 // with a fresh P-256 key, against the PDS that hosts each repo.
-export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
+// `allowHttp` is for a local development PDS only.
+export function createSpaces({
+  resolve,
+  fetch: fetchImpl = fetch,
+  allowHttp = false,
+}) {
   const hosts = new Map();
   async function host(did) {
     if (!hosts.has(did))
@@ -136,7 +141,7 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
           (identity) => {
             if (!identity?.pds)
               throw new SpaceError(502, { error: "UnknownRepo" });
-            checkPds(identity.pds);
+            checkPds(identity.pds, { allowHttp });
             return identity;
           },
           (error) => {

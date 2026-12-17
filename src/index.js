@@ -3,7 +3,7 @@ import { createEvents } from "./events.js";
 import { createSafeFetch } from "@atproto-labs/fetch-node";
 import { JoseKey } from "@atproto/jwk-jose";
 import { createApp } from "./app.js";
-import { cloudStore } from "./cloud-store.js";
+import { cloudStore, signingSecret } from "./cloud-store.js";
 import { appOrigin } from "./config.js";
 import { AVATAR_MAX_BYTES, createAgentIdentity } from "./ident.js";
 import { createAtproto } from "./oauth.js";
@@ -20,11 +20,13 @@ const key = cloud
 const store = cloud ? cloudStore : (_name, ttl) => expiringStore(ttl);
 // Keys derived from the signing key (no new secret). Rotating the signing
 // key makes stored upstream sessions unreadable: people sign in again.
+const signing = cloud
+  ? signingSecret(process.env.ATPROTO_SIGNING_JWK)
+  : undefined;
+if (cloud && !signing)
+  throw new Error("ATPROTO_SIGNING_JWK must be a private key.");
 const derived = (label) =>
-  createHash("sha256")
-    .update(label)
-    .update(JSON.parse(process.env.ATPROTO_SIGNING_JWK).d)
-    .digest();
+  createHash("sha256").update(label).update(signing).digest();
 const atproto = createAtproto(origin, {
   key,
   store,
@@ -44,6 +46,7 @@ const spaces = createSpaces({
   fetch: cloud
     ? createSafeFetch({ timeout: 15000, responseMaxSize: RESPONSE_MAX_BYTES })
     : fetch,
+  allowHttp: !cloud,
 });
 
 // Room-bound notify tokens: a key derived from the signing key in the

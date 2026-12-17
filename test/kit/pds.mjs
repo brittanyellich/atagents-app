@@ -39,7 +39,7 @@ export function world(origin = "http://127.0.0.1:9") {
     return stores.get(name);
   };
   const atproto = createAtproto(origin, { store, localPds: PDS });
-  const spaces = createSpaces({ resolve: atproto.resolve });
+  const spaces = createSpaces({ resolve: atproto.resolve, allowHttp: true });
   const rooms = createRooms({
     grants: atproto,
     spaces,

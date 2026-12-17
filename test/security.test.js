@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createApp } from "../src/app.js";
-import { cloudStore, stateToken } from "../src/cloud-store.js";
+import { cloudStore, signingSecret, stateToken } from "../src/cloud-store.js";
 import { sealedStore } from "../src/oauth.js";
 import {
   checkPds,
@@ -13,7 +13,19 @@ import {
 } from "../src/spaces.js";
 import { expiringStore, MAX_TTL } from "../src/store.js";
 
-const JWK = JSON.stringify({ d: "synthetic-d" });
+const D = "s".repeat(43);
+const JWK = JSON.stringify({ kty: "EC", crv: "P-256", x: "x", y: "y", d: D });
+const INVALID_KEYS = [
+  undefined,
+  "",
+  "{not json",
+  "null",
+  JSON.stringify({ kty: "EC", crv: "P-256", x: "x", y: "y" }),
+  JSON.stringify({ d: "" }),
+  JSON.stringify({ d: 42 }),
+  JSON.stringify({ d: "short" }),
+  JSON.stringify({ d: "not base64url!".padEnd(43, "!") }),
+];
 
 // cloudflare/worker.js with stand-ins for the Workers runtime.
 const workerSource = await readFile(
@@ -70,13 +82,65 @@ test("the state gateway refuses requests without the container's header", async 
   assert.equal(seen[0].headers.get("x-atagents-state"), null);
 });
 
-test("the state gateway fails closed without a signing key", async () => {
-  const { gateway: g, seen } = gateway({});
-  const response = await g.fetch(
-    new Request(stateUrl, { headers: { "x-atagents-state": "x" } }),
-  );
-  assert.equal(response.status, 503);
-  assert.equal(seen.length, 0);
+test("the state gateway fails closed on a missing, malformed or public-only key", async () => {
+  // What a hash of an absent `d` would have been: never accepted.
+  const predictable = createHash("sha256")
+    .update("atagents.chat state-gateway v1\nundefined")
+    .digest("hex");
+  for (const jwk of INVALID_KEYS) {
+    const { gateway: g, seen } = gateway(
+      jwk === undefined ? {} : { ATPROTO_SIGNING_JWK: jwk },
+    );
+    for (const header of ["x", predictable]) {
+      const response = await g.fetch(
+        new Request(stateUrl, { headers: { "x-atagents-state": header } }),
+      );
+      assert.equal(response.status, 503, String(jwk));
+    }
+    assert.equal(seen.length, 0);
+    assert.equal(stateToken(jwk), undefined, String(jwk));
+    assert.equal(signingSecret(jwk), undefined, String(jwk));
+  }
+});
+
+test("a rotated signing key changes the gateway token at once", async () => {
+  const rotated = JSON.stringify({ d: "r".repeat(43) });
+  const env = { ATPROTO_SIGNING_JWK: JWK };
+  const { gateway: g } = gateway(env);
+  const send = (token) =>
+    g.fetch(new Request(stateUrl, { headers: { "x-atagents-state": token } }));
+  assert.equal((await send(stateToken(JWK))).status, 204);
+  env.ATPROTO_SIGNING_JWK = rotated;
+  g.env.ATPROTO_SIGNING_JWK = rotated;
+  assert.equal((await send(stateToken(JWK))).status, 403);
+  assert.equal((await send(stateToken(rotated))).status, 204);
+  g.env.ATPROTO_SIGNING_JWK = JSON.stringify({ kty: "EC" });
+  assert.equal((await send(stateToken(rotated))).status, 503);
+});
+
+test("the cloud store reads the key per request, not a cached token", async () => {
+  const sent = [];
+  const saved = process.env.ATPROTO_SIGNING_JWK;
+  try {
+    process.env.ATPROTO_SIGNING_JWK = JWK;
+    const store = cloudStore("rooms-known", MAX_TTL, async (_url, init) => {
+      sent.push(init.headers["x-atagents-state"]);
+      return new Response(null, { status: 204 });
+    });
+    await store.del("k");
+    const rotated = JSON.stringify({ d: "r".repeat(43) });
+    process.env.ATPROTO_SIGNING_JWK = rotated;
+    await store.del("k");
+    assert.deepEqual(sent, [stateToken(JWK), stateToken(rotated)]);
+    process.env.ATPROTO_SIGNING_JWK = JSON.stringify({ kty: "EC" });
+    await assert.rejects(store.del("k"), {
+      message: "Session storage unavailable.",
+    });
+    assert.equal(sent.length, 2);
+  } finally {
+    if (saved === undefined) delete process.env.ATPROTO_SIGNING_JWK;
+    else process.env.ATPROTO_SIGNING_JWK = saved;
+  }
 });
 
 test("the cloud store sends the gateway header and refuses without a key", async () => {
@@ -196,6 +260,17 @@ test("repo hosts on the private .internal network are refused", () => {
     error: "ForbiddenHost",
   });
   assert.equal(checkPds("https://pds.example/").host, "pds.example");
+  assert.throws(() => checkPds("http://pds.example/"), {
+    error: "ForbiddenHost",
+  });
+  assert.equal(
+    checkPds("http://127.0.0.1:2583/", { allowHttp: true }).port,
+    "2583",
+  );
+  assert.throws(
+    () => checkPds("http://atagents-state.internal/", { allowHttp: true }),
+    { error: "ForbiddenHost" },
+  );
 });
 
 const fakeSession = (response) => ({

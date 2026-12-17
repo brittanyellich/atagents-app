@@ -106,27 +106,45 @@ export class OAuthState extends DurableObject {
 // tricked into following) with a header derived from the signing key it
 // already holds. Must match stateToken() in src/cloud-store.js.
 const STATE_HEADER = "x-atagents-state";
-let stateToken;
+// The private scalar of the signing key, or nothing: a missing, empty,
+// malformed or public-only key must never yield a predictable token.
+// Same rule as signingSecret() in src/cloud-store.js.
+function signingSecret(jwk) {
+  if (typeof jwk !== "string" || !jwk) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(jwk);
+  } catch {
+    return;
+  }
+  const d = parsed?.d;
+  return typeof d === "string" && /^[A-Za-z0-9_-]{43,}$/.test(d)
+    ? d
+    : undefined;
+}
+
+// Cached per key, so a changed secret never reuses the old token.
+let cached;
 async function expectedStateToken(env) {
-  if (!env.ATPROTO_SIGNING_JWK) return;
-  stateToken ??= crypto.subtle
-    .digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        "atagents.chat state-gateway v1\n" +
-          JSON.parse(env.ATPROTO_SIGNING_JWK).d,
-      ),
-    )
-    .then((digest) =>
-      [...new Uint8Array(digest)]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join(""),
-    )
-    .catch((error) => {
-      stateToken = undefined;
-      throw error;
+  const d = signingSecret(env.ATPROTO_SIGNING_JWK);
+  if (!d) return;
+  if (cached?.d !== d) {
+    const token = crypto.subtle
+      .digest(
+        "SHA-256",
+        new TextEncoder().encode("atagents.chat state-gateway v1\n" + d),
+      )
+      .then((digest) =>
+        [...new Uint8Array(digest)]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join(""),
+      );
+    cached = { d, token };
+    token.catch(() => {
+      if (cached?.token === token) cached = undefined;
     });
-  return stateToken;
+  }
+  return cached.token;
 }
 
 function sameToken(a, b) {
