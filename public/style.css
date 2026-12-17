@@ -429,6 +429,20 @@ input.small {
   min-height: 44px;
 }
 
+.agent-connect {
+  min-width: 0;
+  padding: clamp(var(--s5), 6vw, var(--s8));
+}
+.agent-connect .brand {
+  margin-bottom: var(--s3);
+}
+.agent-connect input {
+  font-size: 16px;
+}
+.agent-connect .button {
+  margin-top: var(--s2);
+}
+
 /* --- Three columns ------------------------------------------------------- */
 
 .layout {

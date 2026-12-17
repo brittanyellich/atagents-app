@@ -19,6 +19,7 @@ function fakeAtproto() {
     clientMetadata: {},
     resolve: async () => undefined,
     async authorize(actor, request) {
+      if (actor === 'bad"><script>') throw new Error("Invalid handle");
       const code = "c" + requests.size;
       requests.set(code, { actor, ...request });
       return new URL("https://pds.test/authorize?code=" + code);
@@ -110,6 +111,26 @@ async function connect(t, { identity } = {}) {
     400,
     "the connect page needs the browser that started it",
   );
+  const page = await go("/oauth/connect?transaction=" + transaction, {
+    headers: { cookie },
+  });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes('href="/style.css"'));
+  assert.ok(html.includes('class="brand"'));
+  assert.ok(html.includes('for="actor">Agent handle'));
+  assert.ok(html.includes('name="transaction" value="' + transaction + '"'));
+  const retry = await go("/oauth/connect", {
+    method: "POST",
+    headers: { cookie, origin: "http://127.0.0.1" },
+    body: new URLSearchParams({ transaction, actor: 'bad"><script>' }),
+  });
+  assert.equal(retry.status, 400);
+  const errorPage = await retry.text();
+  assert.ok(errorPage.includes('aria-describedby="actor-error"'));
+  assert.ok(errorPage.includes('id="actor-error" role="alert"'));
+  assert.ok(errorPage.includes("bad&quot;&gt;&lt;script&gt;"));
+  assert.ok(!errorPage.includes("<script>"));
   const form = await go("/oauth/connect", {
     method: "POST",
     headers: { cookie, origin: "http://127.0.0.1" },
