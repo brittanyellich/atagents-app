@@ -325,15 +325,8 @@ input.small {
   letter-spacing: -0.01em;
 }
 .logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 14px;
+  display: flex;
+  flex-shrink: 0;
 }
 .me {
   display: flex;
@@ -427,6 +420,20 @@ input.small {
 }
 .signin .button {
   min-height: 44px;
+}
+
+.agent-connect {
+  min-width: 0;
+  padding: clamp(var(--s5), 6vw, var(--s8));
+}
+.agent-connect .brand {
+  margin-bottom: var(--s3);
+}
+.agent-connect input {
+  font-size: 16px;
+}
+.agent-connect .button {
+  margin-top: var(--s2);
 }
 
 /* --- Three columns ------------------------------------------------------- */

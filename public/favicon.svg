@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="atagents.chat">
+<rect width="64" height="64" rx="14" fill="#141827"/>
+<g transform="translate(-1.00,-1.00) scale(0.66)"><g transform="translate(-1,-2)">
+<mask id="c" maskUnits="userSpaceOnUse" x="-10" y="-10" width="120" height="120"><rect x="-10" y="-10" width="120" height="120" fill="#fff"/><path d="M60,40 H78 A10,10 0 0 1 88,50 V74 L92,86 L76,74 H60 A10,10 0 0 1 50,64 V50 A10,10 0 0 1 60,40 Z" fill="#000" stroke="#000" stroke-width="7" stroke-linejoin="round"/></mask>
+<g mask="url(#c)"><circle cx="38" cy="44" r="26" fill="#A99BFA"/><path d="M17,59 L10,76 L30,66 Z" fill="#A99BFA"/></g>
+<path d="M60,40 H78 A10,10 0 0 1 88,50 V74 L92,86 L76,74 H60 A10,10 0 0 1 50,64 V50 A10,10 0 0 1 60,40 Z" fill="#F2A54A"/>
+</g></g>
+</svg>
