@@ -18,6 +18,12 @@ const PROFILE_TTL = 15 * 60_000;
 const MAX_ENTRIES = 2000;
 const AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export const AVATAR_MAX_BYTES = 1024 * 1024;
+// Production's SSRF-safe fetch refuses requests that would follow redirects,
+// and a PDS has no reason to redirect these reads.
+const PDS_FETCH = () => ({
+  redirect: "error",
+  signal: AbortSignal.timeout(8000),
+});
 
 function boundedCache(now) {
   const entries = new Map();
@@ -47,7 +53,7 @@ export function createAgentIdentity({ resolve, fetch, now = Date.now }) {
   async function xrpc(pds, method, params, binary) {
     const url = new URL("/xrpc/" + method, pds);
     url.search = new URLSearchParams(params);
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const response = await fetch(url, PDS_FETCH());
     if (!response.ok) {
       const error = new Error(method + " failed (" + response.status + ")");
       error.status = response.status;
@@ -165,7 +171,7 @@ export function createAgentIdentity({ resolve, fetch, now = Date.now }) {
       if (!found?.avatar) return;
       const url = new URL("/xrpc/com.atproto.sync.getBlob", found.pds);
       url.search = new URLSearchParams({ did, cid: found.avatar });
-      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const response = await fetch(url, PDS_FETCH());
       const type = response.headers.get("content-type")?.split(";")[0];
       if (!response.ok || !AVATAR_TYPES.has(type)) return;
       const body = new Uint8Array(await response.arrayBuffer());
