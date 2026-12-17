@@ -354,3 +354,42 @@ test("a removed member is refused on the next read despite a 429 elsewhere", asy
   members.get(ROOM_A).delete(AGENT);
   await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "NotMember" });
 });
+
+test("a 429 from the participant's own PDS is not an authority cooldown", async () => {
+  const { rooms, spaces, calls } = setup();
+  const real = spaces.authorize;
+  spaces.authorize = async () => {
+    throw Object.assign(new Error("busy"), {
+      step: "getDelegationToken",
+      status: 429,
+      retryAfter: 600,
+    });
+  };
+  await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "Unavailable" });
+  spaces.authorize = real;
+  await rooms.history(AGENT, ROOM_A);
+  assert.equal(authorizes(calls).length, 1);
+});
+
+test("concurrent 429s keep the longest deadline", async () => {
+  const stores = new Map();
+  const store = (name, ttl) => {
+    if (!stores.has(name)) stores.set(name, expiringStore(ttl));
+    return stores.get(name);
+  };
+  const { rooms, spaces } = setup({ store });
+  let n = 0;
+  spaces.authorize = async () => {
+    throw limited(n++ === 0 ? 600 : 10);
+  };
+  await Promise.allSettled([
+    rooms.send(AGENT, ROOM_A, { messageId: "a", text: "1" }),
+    rooms.send(AGENT, ROOM_B, { messageId: "b", text: "2" }),
+  ]);
+  const saved = stores.get("space-cooldowns").get(AGENT + " " + OWNER);
+  assert.ok(saved.until - Date.now() > 590_000);
+  const restarted = setup({ store });
+  await assert.rejects(restarted.rooms.history(AGENT, ROOM_A), (error) =>
+    error.retryAfter > 590 ? true : assert.fail(String(error.retryAfter)),
+  );
+});

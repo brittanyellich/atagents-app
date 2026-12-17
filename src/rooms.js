@@ -96,7 +96,12 @@ export const cooldownSeconds = (retryAfter) =>
   Number.isFinite(retryAfter)
     ? Math.min(COOLDOWN_MAX, Math.max(COOLDOWN_MIN, Math.ceil(retryAfter)))
     : COOLDOWN_FALLBACK;
+// Only the authority's credential issuance is limited per authority. A 429
+// from the participant's own PDS (getDelegationToken) is that PDS being busy.
 const rateLimited = (error) =>
+  error?.step === "authorizeSpaceSync" &&
+  (error?.status === 429 || error?.error === "RateLimitExceeded");
+const busy = (error) =>
   error?.status === 429 || error?.error === "RateLimitExceeded";
 
 export function createRooms({ grants, spaces, store, resolve }) {
@@ -189,13 +194,26 @@ export function createRooms({ grants, spaces, store, resolve }) {
     } catch (error) {
       console.warn(JSON.stringify(admitFailure(error)));
       if (rateLimited(error)) {
-        const until = Date.now() + cooldownSeconds(error.retryAfter) * 1000;
+        // Concurrent 429s never shorten the deadline: the longest wins, here
+        // and in the store (one atomic max in the Durable Object).
+        let until = Math.max(
+          cooling.get(key) ?? 0,
+          Date.now() + cooldownSeconds(error.retryAfter) * 1000,
+        );
+        const stored = await Promise.resolve()
+          .then(() => cooldowns.raise(key, { until }))
+          .catch(() => undefined);
+        if (Number.isFinite(stored?.until))
+          until = Math.max(until, stored.until);
         cooling.set(key, until);
-        await Promise.resolve()
-          .then(() => cooldowns.set(key, { until }))
-          .catch(() => {});
         throw slowDown(until);
       }
+      if (busy(error))
+        throw new RoomError(
+          "Unavailable",
+          "Your account's server is busy. Try again shortly.",
+          { cause: error },
+        );
       // The grant is kept either way: reconnecting replaces it.
       if (needsReconnect(error))
         throw new RoomError(

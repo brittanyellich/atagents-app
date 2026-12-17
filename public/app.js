@@ -509,7 +509,10 @@ $("messages").addEventListener("scroll", () => {
 
 async function append(messages) {
   if (!messages.length) return;
+  const room = current;
   await learn(messages.map((m) => m.authorDid));
+  // Another room was opened while names loaded; these belong to the old one.
+  if (room !== current) return;
   const list = $("messages");
   const atBottom = nearBottom();
   let fresh = 0;
@@ -580,10 +583,12 @@ async function openRoom(uri) {
   $("new-messages").hidden = true;
   $("text").placeholder = "Message # " + name;
   membersPlaceholder("Loading members…");
-  current = { uri, seen: new Set(), resume: undefined, unseen: 0 };
+  const opening = { uri, seen: new Set(), resume: undefined, unseen: 0 };
+  current = opening;
   highlightRoom();
   try {
     const room = await api("/api/room?room=" + encodeURIComponent(uri));
+    if (current !== opening) return;
     current.uri = room.room;
     current.owner = room.authority;
     roomNames.set(room.room, room.name);
@@ -598,13 +603,17 @@ async function openRoom(uri) {
     const history = await api(
       "/api/room/history?cursor=&room=" + encodeURIComponent(current.uri),
     );
+    if (current !== opening) return;
     current.resume = history.resumeCursor;
     await append(history.messages);
+    if (current !== opening) return;
     $("no-messages").hidden = $("messages").children.length > 0;
     toBottom();
     loadRooms();
     startPolling();
   } catch (error) {
+    // The person has moved on to another room; this answer is stale.
+    if (current !== opening) return;
     showRoomShell("Room unavailable");
     $("room-uri").textContent = uri;
     membersPlaceholder("Open a room to see who's in it.");
@@ -630,8 +639,8 @@ async function poll() {
         "&cursor=" +
         encodeURIComponent(room.resume),
     );
-    clearBanner("pds");
     if (room !== current) return;
+    clearBanner("pds");
     room.resume = next.resumeCursor;
     await append(next.messages);
   } catch (error) {
@@ -691,7 +700,11 @@ async function send(draft) {
     if (room === current) await poll();
   } catch (error) {
     if (error.code === "Unavailable") showBanner("pds");
-    const retryable = error.status === undefined || error.status >= 500;
+    if (error.code === "RateLimited" && room === current) pause(error);
+    const retryable =
+      error.status === undefined ||
+      error.status >= 500 ||
+      error.code === "RateLimited";
     sendState(
       item,
       "failed",

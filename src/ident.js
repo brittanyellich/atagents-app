@@ -110,13 +110,22 @@ export function createAgentIdentity({ resolve, fetch, now = Date.now }) {
         .filter((principal) => isValidDid(principal) && principal !== did),
     );
     const principals = [];
+    let failure;
     for (const principalDid of [...declared].slice(0, 5)) {
-      const principal = await resolve(principalDid).catch(() => undefined);
-      if (principal?.did !== principalDid) continue;
-      if (await endorsed(principal, did).catch(() => false))
-        principals.push({ did: principalDid, handle: principal.handle });
+      try {
+        const principal = await resolve(principalDid);
+        if (principal?.did !== principalDid) continue;
+        if (await endorsed(principal, did))
+          principals.push({ did: principalDid, handle: principal.handle });
+      } catch (error) {
+        failure ??= error;
+      }
     }
-    return principals.length ? { principals } : null;
+    if (principals.length) return { principals };
+    // A principal whose PDS couldn't be checked isn't a "no": cache it as a
+    // failure (briefly), not as "not an agent".
+    if (failure) throw failure;
+    return null;
   }
 
   async function profile(did) {

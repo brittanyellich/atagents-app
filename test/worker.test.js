@@ -12,7 +12,7 @@ const runtime = `
   class WorkerEntrypoint { constructor(ctx, env) { this.env = env; } }
 `;
 globalThis.scheduler ??= { wait: async () => {} };
-const { ChatContainer } = await import(
+const { ChatContainer, OAuthState } = await import(
   "data:text/javascript;base64," +
     Buffer.from(
       source.replace(
@@ -114,4 +114,34 @@ test("a missing signing key stops a new start before any intercept", async () =>
   );
   await assert.rejects(open(chat), /signing key/);
   assert.deepEqual(calls, []);
+});
+
+test("the state store's PATCH is an atomic max for cooldowns only", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query, ...args) {
+      const rows = db.prepare(query).all(...args);
+      return { toArray: () => rows };
+    },
+  };
+  const state = new OAuthState({ storage: { sql } }, {});
+  const key = "a".repeat(64);
+  const patch = (path, until, extra = {}) =>
+    state.fetch(
+      new Request("http://s" + path, {
+        method: "PATCH",
+        body: JSON.stringify({
+          value: { until, ...extra },
+          expires: Date.now() + 60_000,
+        }),
+      }),
+    );
+  const at = "/space-cooldowns/" + key;
+  assert.deepEqual(await (await patch(at, 2000)).json(), { until: 2000 });
+  assert.deepEqual(await (await patch(at, 1000)).json(), { until: 2000 });
+  assert.deepEqual(await (await patch(at, 3000)).json(), { until: 3000 });
+  assert.equal((await patch("/rooms-known/" + key, 1)).status, 404);
+  assert.equal((await patch(at, 1, { credential: "x" })).status, 400);
+  assert.equal((await patch(at, "soon")).status, 400);
 });
