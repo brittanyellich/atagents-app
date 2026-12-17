@@ -945,6 +945,8 @@ function showPage(page) {
 }
 
 function route() {
+  // Signed out, hashes are the landing page's own anchors.
+  if (!me) return void (location.hash === "#signin" && $("handle").focus());
   const hash = location.hash.slice(1);
   if (hash.startsWith("room="))
     return openRoom(decodeURIComponent(hash.slice(5)));
@@ -993,6 +995,13 @@ async function start() {
   const response = await fetch("/api/session?details");
   if (!response.ok) {
     $("signed-out").hidden = false;
+    for (const link of document.querySelectorAll('a[href="#signin"]'))
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        history.replaceState(null, "", "#signin");
+        $("handle").focus();
+      });
+    if (location.hash === "#signin") $("handle").focus();
     return;
   }
   me = await response.json();
