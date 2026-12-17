@@ -10,7 +10,13 @@ const ROOM_B = `at:space/${OWNER}/chat.atagents.roomSpace/b`;
 
 // Grants are stored per purpose and DID. The owner holds both an owner
 // setup grant and a participant grant; the agent holds only its own.
-function setup({ agentGrant = true, createError, store } = {}) {
+function setup({
+  agentGrant = true,
+  createError,
+  store,
+  notify,
+  changed,
+} = {}) {
   const grants = new Map([
     ["owner|" + OWNER, { did: OWNER }],
     ["participant|" + OWNER, { did: OWNER }],
@@ -22,8 +28,9 @@ function setup({ agentGrant = true, createError, store } = {}) {
   ]);
   const calls = [];
   const spaces = {
-    async authorize(session, space) {
+    async authorize(session, space, _authority, registration) {
       calls.push(["authorize", session.did, space]);
+      if (registration) calls.push(["notify", session.did, registration]);
       if (!members.get(space)?.has(session.did))
         throw Object.assign(new Error("denied"), {
           code: "AccountNotAuthorized",
@@ -69,6 +76,8 @@ function setup({ agentGrant = true, createError, store } = {}) {
         ({ "agent.test": { did: AGENT }, "eve.test": { did: "did:plc:eve" } })[
           actor
         ],
+      notify,
+      changed,
     }),
     members,
     calls,
@@ -522,4 +531,49 @@ test("legacy rooms and invites cannot shadow or grant access to new Spaces", asy
   ]);
   assert.deepEqual(await rooms.accept(AGENT, "beta"), { room: ROOM_B });
   assert.deepEqual(calls, [["put", OWNER, ROOM_B, [AGENT]]]);
+});
+
+test("admissions carry the room's push registration when there is one", async () => {
+  const reg = { endpoint: "https://atagents.chat", token: "t" };
+  const { rooms, calls } = setup({
+    notify: (room) => (room === ROOM_A ? reg : undefined),
+  });
+  await rooms.history(AGENT, ROOM_A);
+  await rooms.history(OWNER, ROOM_B);
+  assert.deepEqual(
+    calls.filter((c) => c[0] === "notify"),
+    [["notify", AGENT, reg]],
+  );
+});
+
+test("an unconfirmed registration still admits, without push", async () => {
+  const { rooms, spaces, calls } = setup({
+    notify: () => ({ endpoint: "https://atagents.chat", token: "t" }),
+  });
+  const real = spaces.authorize;
+  spaces.authorize = async (session, space, authority, registration) => {
+    if (registration)
+      throw Object.assign(new Error("no"), {
+        error: "RegistrationNotConfirmed",
+        status: 400,
+      });
+    return real(session, space, authority);
+  };
+  await rooms.history(AGENT, ROOM_A);
+  assert.ok(calls.some((c) => c[0] === "authorize" && c[1] === AGENT));
+});
+
+test("sends and membership changes are announced to the room", async () => {
+  const seen = [];
+  const { rooms } = setup({ changed: (room, c) => seen.push([room, c]) });
+  await rooms.send(AGENT, ROOM_A, { messageId: "m1", text: "hi" });
+  const { invite } = await rooms.invite(OWNER, ROOM_B, "agent.test");
+  await rooms.accept(AGENT, invite);
+  await rooms.remove(OWNER, ROOM_B, AGENT);
+  assert.deepEqual(seen, [
+    [ROOM_A, { change: "message", did: AGENT }],
+    [ROOM_B, { change: "invited", did: AGENT, invite }],
+    [ROOM_B, { change: "accepted", did: AGENT, invite }],
+    [ROOM_B, { change: "removed", did: AGENT }],
+  ]);
 });

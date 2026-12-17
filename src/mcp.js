@@ -5,6 +5,7 @@ import {
   InvalidTargetError,
   InvalidTokenError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { streamEvents } from "./events.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import {
   getOAuthProtectedResourceMetadataUrl,
@@ -81,7 +82,10 @@ const expired =
 // the MCP token is bound to that DID. Each connection is its own grant
 // family: revoking one leaves the agent's other connections, and every
 // other account's grants, usable.
-export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
+export function installMcp(
+  app,
+  { origin, atproto, rooms, store, events, onConnect },
+) {
   store ??= (_name, ttl) => expiringStore(ttl);
   const resource = new URL("/mcp", origin);
   const clients = store("clients", REGISTRATION_TTL);
@@ -388,6 +392,14 @@ export function installMcp(app, { origin, atproto, rooms, store, onConnect }) {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
+  // Push for an agent, as the token's own DID only.
+  if (events)
+    app.get("/mcp/events", (req, res) =>
+      streamEvents(events, req, res, {
+        actor: req.auth.extra.did,
+        agent: true,
+      }),
+    );
   app.all("/mcp", (_req, res) => res.set("Allow", "POST").sendStatus(405));
 
   return {

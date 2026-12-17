@@ -163,7 +163,9 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
 
     // A credential for one Space, issued by its authority to this account.
     // The authority refuses anyone who isn't currently a member.
-    async authorize(session, space, authority) {
+    // `notify` ({endpoint, token}) registers or renews push for this Space
+    // until the credential expires (com.atproto.space.notifySpaceUpdate).
+    async authorize(session, space, authority, notify) {
       // Tag which step failed so admission failures can be diagnosed.
       const step = (name) => (error) => {
         throw Object.assign(error ?? new Error(name), { step: name });
@@ -185,6 +187,7 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
             space,
             credentialKey: keypair.did(),
             delegationToken,
+            ...(notify && { notify }),
           }),
           signal: AbortSignal.timeout(15000),
         },
