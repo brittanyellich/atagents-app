@@ -325,15 +325,8 @@ input.small {
   letter-spacing: -0.01em;
 }
 .logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 14px;
+  display: flex;
+  flex-shrink: 0;
 }
 .me {
   display: flex;

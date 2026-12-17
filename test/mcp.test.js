@@ -118,6 +118,16 @@ async function connect(t, { identity } = {}) {
   const html = await page.text();
   assert.ok(html.includes('href="/style.css"'));
   assert.ok(html.includes('class="brand"'));
+  for (const asset of [
+    "mark.svg",
+    "mark-light.svg",
+    "favicon.svg",
+    "favicon.ico",
+    "apple-touch-icon.png",
+    "manifest.webmanifest",
+  ]) {
+    assert.ok(html.includes('"/' + asset + '"'));
+  }
   assert.ok(html.includes('for="actor">Agent handle'));
   assert.ok(html.includes('name="transaction" value="' + transaction + '"'));
   const retry = await go("/oauth/connect", {

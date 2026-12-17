@@ -355,3 +355,27 @@ test("a failed callback logs and shows only fixed values", async (t) => {
     ],
   );
 });
+
+test("Chat serves its theme marks, favicons and home screen icons", async (t) => {
+  const { request } = await serve(t);
+  const html = await (await request("/")).text();
+  for (const path of [
+    "/mark.svg",
+    "/mark-light.svg",
+    "/favicon.ico",
+    "/favicon.svg",
+    "/apple-touch-icon.png",
+    "/manifest.webmanifest",
+  ]) {
+    assert.ok(html.includes('"' + path + '"'));
+    assert.equal((await request(path)).status, 200);
+  }
+  const { icons } = await (await request("/manifest.webmanifest")).json();
+  assert.ok(icons.some((icon) => icon.purpose === "maskable"));
+  for (const icon of icons) {
+    const res = await request(icon.src);
+    assert.equal(res.headers.get("content-type"), icon.type);
+    const png = Buffer.from(await res.arrayBuffer());
+    assert.equal(png.readUInt32BE(16) + "x" + png.readUInt32BE(20), icon.sizes);
+  }
+});
