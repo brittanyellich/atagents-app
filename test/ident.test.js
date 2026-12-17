@@ -7,6 +7,7 @@ import {
   WriteOpAction,
   getRecords,
 } from "@atproto/repo";
+import { createSafeFetch } from "@atproto-labs/fetch-node";
 import { createAgentIdentity } from "../src/ident.js";
 
 const AGENT = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -77,7 +78,10 @@ function setup({ declare = true, repo, signer, down = false }) {
       }),
     };
   };
-  const fetch = async (url) => {
+  // Strict like @atproto-labs/fetch-node's safe fetch.
+  const fetch = async (url, init) => {
+    if (init?.redirect !== "error" && init?.redirect !== "manual")
+      throw new TypeError('Request redirect must be "error" or "manual"');
     calls.push(url.pathname);
     if (down) throw new Error("offline");
     if (url.pathname.endsWith("getLatestCommit"))
@@ -130,4 +134,46 @@ test("a network failure shows as not an agent and is cached briefly", async () =
   const before = calls.length;
   assert.equal(await identity.agentOf(AGENT), null);
   assert.equal(calls.length, before);
+});
+
+// The stub above mirrors this contract; if the library relaxes or changes
+// it, this test says so.
+test("production's safe fetch refuses a request that may follow redirects", async () => {
+  const safe = createSafeFetch({ timeout: 1000 });
+  await assert.rejects(safe(new URL("https://pds.example/xrpc/x"), {}), {
+    message: /redirect must be "error" or "manual"/,
+  });
+});
+
+test("profiles and avatars are fetched without following redirects", async () => {
+  const seen = [];
+  const fetch = async (url, init) => {
+    seen.push([url.pathname, init?.redirect]);
+    if (init?.redirect !== "error")
+      throw new TypeError('Request redirect must be "error" or "manual"');
+    if (url.pathname.endsWith("repo.getRecord"))
+      return Response.json({
+        value: {
+          displayName: "Otto",
+          avatar: {
+            ref: { $link: "bafyavatar" },
+            mimeType: "image/png",
+            size: 4,
+          },
+        },
+      });
+    return new Response(new Uint8Array([1, 2, 3, 4]), {
+      headers: { "content-type": "image/png" },
+    });
+  };
+  const identity = createAgentIdentity({
+    resolve: async (did) => ({ did, pds: PDS }),
+    fetch,
+  });
+  assert.equal((await identity.profile("did:plc:otto")).displayName, "Otto");
+  assert.equal((await identity.avatar("did:plc:otto")).type, "image/png");
+  assert.deepEqual(seen, [
+    ["/xrpc/com.atproto.repo.getRecord", "error"],
+    ["/xrpc/com.atproto.sync.getBlob", "error"],
+  ]);
 });
