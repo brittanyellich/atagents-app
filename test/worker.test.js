@@ -138,6 +138,12 @@ test("the state store's PATCH is an atomic max for cooldowns only", async () => 
       }),
     );
   const at = "/space-cooldowns/" + key;
+  for (const body of ["{", "null", "{}", '{"value":null}']) {
+    const response = await state.fetch(
+      new Request("http://s" + at, { method: "PATCH", body }),
+    );
+    assert.equal(response.status, 400);
+  }
   assert.deepEqual(await (await patch(at, 2000)).json(), { until: 2000 });
   assert.deepEqual(await (await patch(at, 1000)).json(), { until: 2000 });
   assert.deepEqual(await (await patch(at, 3000)).json(), { until: 3000 });

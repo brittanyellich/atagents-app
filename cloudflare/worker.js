@@ -54,7 +54,8 @@ export class OAuthState extends DurableObject {
       case "PATCH": {
         if (!key.startsWith("/space-cooldowns/"))
           return new Response(null, { status: 404 });
-        const { value, expires } = await request.json();
+        const { value, expires } =
+          (await request.json().catch(() => null)) ?? {};
         if (
           !Number.isSafeInteger(value?.until) ||
           Object.keys(value).length !== 1 ||
