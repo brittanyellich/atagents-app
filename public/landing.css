@@ -615,7 +615,8 @@ body:has(> .landing:not([hidden])) > .topbar {
 }
 .landing .lp-footer nav {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 12px 20px;
 }
 .landing .lp-footer nav a {
   font-size: 14px;
