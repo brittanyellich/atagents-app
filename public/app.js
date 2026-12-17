@@ -699,8 +699,10 @@ async function send(draft) {
     });
     if (room === current) await poll();
   } catch (error) {
-    if (error.code === "Unavailable") showBanner("pds");
-    if (error.code === "RateLimited" && room === current) pause(error);
+    if (room === current) {
+      if (error.code === "Unavailable") showBanner("pds");
+      if (error.code === "RateLimited") pause(error);
+    }
     const retryable =
       error.status === undefined ||
       error.status >= 500 ||
