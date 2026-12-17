@@ -60,6 +60,7 @@ async function serve(t, atproto = fakeAtproto(), rooms) {
       }),
       ...(json && { method: "POST", body: JSON.stringify(json) }),
       headers: {
+        ...init.headers,
         ...(json && { "Content-Type": "application/json" }),
         ...(init.method === "POST" || form || json ? { Origin: origin } : {}),
         ...(cookie && jar.size
@@ -290,4 +291,67 @@ test("room errors reach the browser with a message, never a bare 500", async (t)
     error: "InternalError",
     message: "Something went wrong on atagents.chat. Try again.",
   });
+});
+
+const SECRET =
+  "eyJhbGciOiJFUzI1NiJ9.SECRET-token did:plc:secretowner at:space/did:plc:secretowner/x/y https://pds.secret/?code=SECRET";
+
+test("a failed callback logs and shows only fixed values", async (t) => {
+  const lines = [];
+  t.mock.method(console, "warn", (line) => lines.push(String(line)));
+  t.mock.method(console, "error", (...args) => lines.push(args.join(" ")));
+  process.env.DEBUG_OAUTH = "1";
+  t.after(() => delete process.env.DEBUG_OAUTH);
+  const throwing = [
+    Object.assign(new Error(SECRET), {
+      reason: "issuer",
+      detail: { issuerError: SECRET, extra: SECRET, missingCount: SECRET },
+    }),
+    Object.assign(new Error(SECRET), {
+      reason: "exchange",
+      detail: { cause: SECRET },
+    }),
+    Object.assign(new Error(SECRET), { reason: SECRET, detail: { x: SECRET } }),
+    new Error(SECRET),
+  ];
+  for (const error of throwing) {
+    const atproto = {
+      ...fakeAtproto(),
+      async callback() {
+        throw error;
+      },
+    };
+    const { request } = await serve(t, atproto);
+    const q = new URLSearchParams({
+      code: SECRET,
+      state: SECRET,
+      error: SECRET,
+    });
+    for (const accept of ["text/html", "application/json"]) {
+      const response = await request("/oauth/callback?" + q, {
+        headers: { accept },
+      });
+      assert.equal(response.status, 400);
+      assert.ok(!(await response.text()).includes("SECRET"));
+    }
+  }
+  assert.ok(lines.length >= 8);
+  for (const line of lines) {
+    assert.ok(!line.includes("SECRET"), line);
+    assert.ok(!line.includes("did:plc"), line);
+  }
+  const parsed = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(
+    parsed.map((l) => [l.reason, l.issuerError, l.cause]).slice(0, 8),
+    [
+      ["issuer", "other", null],
+      ["issuer", "other", null],
+      ["exchange", null, "other"],
+      ["exchange", null, "other"],
+      ["unknown", null, null],
+      ["unknown", null, null],
+      ["unknown", null, null],
+      ["unknown", null, null],
+    ],
+  );
 });

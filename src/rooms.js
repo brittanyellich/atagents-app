@@ -1,3 +1,4 @@
+import { admitFailure } from "./diagnostics.js";
 import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { randomBytes } from "node:crypto";
 import { MESSAGE, ROOM, SPACE_TYPE } from "./scopes.js";
@@ -128,6 +129,7 @@ export function createRooms({ grants, spaces, store, resolve }) {
     try {
       credential = await spaces.authorize(session, room.uri, room.authority);
     } catch (error) {
+      console.warn(JSON.stringify(admitFailure(error)));
       throw new RoomError(
         "NotMember",
         "This account is not a member of the room.",

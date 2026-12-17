@@ -154,29 +154,33 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
     // A credential for one Space, issued by its authority to this account.
     // The authority refuses anyone who isn't currently a member.
     async authorize(session, space, authority) {
+      // Tag which step failed so admission failures can be diagnosed.
+      const step = (name) => (error) => {
+        throw Object.assign(error ?? new Error(name), { step: name });
+      };
       const { token: delegationToken } = await call(
         session,
         "GET",
         "com.atproto.space.getDelegationToken",
         { space },
-      );
+      ).catch(step("getDelegationToken"));
       const keypair = await P256Keypair.create();
-      const { pds } = await host(authority);
-      const { credential } = await parse(
-        await fetchImpl(
-          new URL("/xrpc/com.atproto.space.authorizeSpaceSync", pds),
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              space,
-              credentialKey: keypair.did(),
-              delegationToken,
-            }),
-            signal: AbortSignal.timeout(15000),
-          },
-        ),
-      );
+      const { pds } = await host(authority).catch(step("resolveAuthority"));
+      const { credential } = await fetchImpl(
+        new URL("/xrpc/com.atproto.space.authorizeSpaceSync", pds),
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            space,
+            credentialKey: keypair.did(),
+            delegationToken,
+          }),
+          signal: AbortSignal.timeout(15000),
+        },
+      )
+        .then(parse)
+        .catch(step("authorizeSpaceSync"));
       return { token: credential, keypair, space, authority };
     },
 

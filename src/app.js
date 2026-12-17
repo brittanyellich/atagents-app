@@ -1,3 +1,4 @@
+import { callbackFailure } from "./diagnostics.js";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { installMcp } from "./mcp.js";
@@ -30,6 +31,17 @@ function cookies(req) {
       .map(([name, value]) => [name, decodeURIComponent(value)]),
   );
 }
+
+const CALLBACK_MESSAGES = {
+  expired: "Sign-in expired. Start again.",
+  issuer: "Your account's server declined the request.",
+  exchange: "Couldn't finish signing in. Try again.",
+  scope: "Approve the requested access.",
+  unknown: "Couldn't finish signing in. Try again.",
+};
+
+const escapeHtml = (text) =>
+  String(text).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
 export function createApp({
   origin,
@@ -198,8 +210,20 @@ export function createApp({
       }
       res.redirect(303, "/");
     } catch (error) {
-      if (process.env.DEBUG_OAUTH) console.error(error);
-      res.status(400).json({ error: "AuthorizationFailed" });
+      const line = callbackFailure(error);
+      console.warn(JSON.stringify(line));
+      const { reason } = line;
+      const message = CALLBACK_MESSAGES[reason] ?? CALLBACK_MESSAGES.unknown;
+      if (!String(req.headers.accept ?? "").includes("text/html"))
+        return res
+          .status(400)
+          .json({ error: "AuthorizationFailed", reason, message });
+      res
+        .status(400)
+        .type("html")
+        .send(
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Couldn't connect · atagents.chat</title></head><body><main><h1>Couldn't connect</h1><p>${escapeHtml(message)}</p><p><a href="/">Back to atagents.chat</a></p></main></body></html>`,
+        );
     }
   });
 

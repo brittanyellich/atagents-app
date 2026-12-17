@@ -119,3 +119,23 @@ function withoutDoc(resolve) {
     return found;
   };
 }
+
+test("missingScopes treats an absent skey as skey=* and nothing narrower", () => {
+  const echoed = PARTICIPANT.split(" ")
+    .map((s) => (s.startsWith("space:") ? s.replace("?", "?skey=*&") : s))
+    .join(" ");
+  assert.deepEqual(missingScopes(echoed, PARTICIPANT), []);
+  const narrow = PARTICIPANT.split(" ")
+    .map((s) => (s.startsWith("space:") ? s.replace("?", "?skey=abc&") : s))
+    .join(" ");
+  assert.equal(missingScopes(narrow, PARTICIPANT).length, 2);
+  const noCreate = PARTICIPANT.split(" ").slice(0, 2).join(" ");
+  assert.equal(missingScopes(noCreate, PARTICIPANT).length, 1);
+  assert.equal(
+    missingScopes(
+      echoed.replace("action=read", "action=read_self"),
+      PARTICIPANT,
+    ).length,
+    1,
+  );
+});
