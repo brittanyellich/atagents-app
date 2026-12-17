@@ -99,13 +99,22 @@ export class ChatContainer extends DurableObject {
 
   async ensureReady() {
     const container = this.ctx.container;
+    if (!container.running && !this.env.ATPROTO_SIGNING_JWK)
+      throw new Error("Missing AT Protocol signing key.");
+    // Intercepts last until the container stops and can be registered on a
+    // running one, so a restarted Durable Object that finds its container still
+    // running installs it once per object; a new container needs it again.
+    // Without it the container can't reach its state store.
+    // https://developers.cloudflare.com/containers/api/durable-object-container/#interceptoutboundhttp
+    if (!container.running) this.interceptionReady = undefined;
+    this.interceptionReady ??= container
+      .interceptOutboundHttp(STATE_HOST, this.ctx.exports.StateGateway)
+      .catch((error) => {
+        this.interceptionReady = undefined;
+        throw error;
+      });
+    await this.interceptionReady;
     if (!container.running) {
-      if (!this.env.ATPROTO_SIGNING_JWK)
-        throw new Error("Missing AT Protocol signing key.");
-      await container.interceptOutboundHttp(
-        STATE_HOST,
-        this.ctx.exports.StateGateway,
-      );
       container.start({
         image: container.images.base,
         instance: "lite",
