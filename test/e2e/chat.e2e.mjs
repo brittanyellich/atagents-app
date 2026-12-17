@@ -326,3 +326,17 @@ test("a 429 pauses only its room; switching rooms resets the banner", async () =
   await rita.getByText("Paused.", { exact: true }).waitFor();
   assert.equal(await action.isDisabled(), true);
 });
+
+test("a 429 while sending pauses the room and keeps the message retryable", async () => {
+  await alicePage.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+  await alicePage.getByRole("heading", { name: "Launch plan" }).waitFor();
+  const did = (await pds.atproto.resolve("alice.test")).did;
+  const grant = pds.grant("participant", did);
+  grant.limited = 30;
+  await alicePage.getByLabel("Message", { exact: true }).fill("limited");
+  await alicePage.getByLabel("Message", { exact: true }).press("Enter");
+  await alicePage.getByText("Paused.", { exact: true }).waitFor();
+  assert.equal(await alicePage.locator("#banner-action").isDisabled(), true);
+  await alicePage.getByText(/Not sent/).waitFor();
+  delete grant.limited;
+});

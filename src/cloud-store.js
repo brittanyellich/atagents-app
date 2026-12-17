@@ -38,6 +38,8 @@ export function cloudStore(namespace, ttl, fetcher = fetch) {
     set: (key, value) =>
       request("PUT", key, { value, expires: Date.now() + ttl }),
     del: (key) => request("DELETE", key),
+    raise: (key, value) =>
+      request("PATCH", key, { value, expires: Date.now() + ttl }),
     take: (key) => request("POST", key),
   };
 }

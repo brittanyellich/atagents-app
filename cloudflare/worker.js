@@ -49,6 +49,38 @@ export class OAuthState extends DurableObject {
       case "DELETE":
         this.sql.exec("DELETE FROM oauth WHERE key = ?", key);
         break;
+      // An atomic max for cooldown deadlines: keeps the later { until }, so
+      // concurrent writers can't shorten one. Returns the kept value.
+      case "PATCH": {
+        if (!key.startsWith("/space-cooldowns/"))
+          return new Response(null, { status: 404 });
+        const { value, expires } =
+          (await request.json().catch(() => null)) ?? {};
+        if (
+          !Number.isSafeInteger(value?.until) ||
+          Object.keys(value).length !== 1 ||
+          !Number.isSafeInteger(expires) ||
+          expires <= now ||
+          expires > now + DAY
+        ) {
+          return new Response(null, { status: 400 });
+        }
+        this.sql.exec("DELETE FROM oauth WHERE expires <= ?", now);
+        this.sql.exec(
+          `INSERT INTO oauth VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires = excluded.expires
+           WHERE json_extract(excluded.value, '$.until') > coalesce(json_extract(oauth.value, '$.until'), 0)`,
+          key,
+          JSON.stringify({ until: value.until }),
+          expires,
+        );
+        const [row] = this.sql
+          .exec("SELECT value FROM oauth WHERE key = ?", key)
+          .toArray();
+        return new Response(row.value, {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       case "POST":
       case "GET": {
         // DELETE RETURNING consumes a code or refresh token in one SQLite operation.

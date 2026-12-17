@@ -38,6 +38,12 @@ export function expiringStore(ttl, max = 4096) {
     del(key) {
       entries.delete(key);
     },
+    // Keep whichever { until } is later; returns the kept value.
+    raise(key, value) {
+      const current = store.get(key);
+      if (!(current?.until >= value.until)) store.set(key, value);
+      return store.get(key);
+    },
   };
   return store;
 }

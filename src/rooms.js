@@ -96,8 +96,19 @@ export const cooldownSeconds = (retryAfter) =>
   Number.isFinite(retryAfter)
     ? Math.min(COOLDOWN_MAX, Math.max(COOLDOWN_MIN, Math.ceil(retryAfter)))
     : COOLDOWN_FALLBACK;
-const rateLimited = (error) =>
+const limitedBy = (error) =>
   error?.status === 429 || error?.error === "RateLimitExceeded";
+// Which deadline a 429 sets: the room authority's credential issuance is
+// limited per actor and authority; the participant's own PDS
+// (getDelegationToken) per actor, across every authority.
+const cooldownKey = (error, actor, authority) =>
+  !limitedBy(error)
+    ? undefined
+    : error.step === "authorizeSpaceSync"
+      ? actor + " " + authority
+      : error.step === "getDelegationToken"
+        ? actor + " pds"
+        : undefined;
 
 export function createRooms({ grants, spaces, store, resolve }) {
   const known = store("rooms-known", MAX_TTL);
@@ -158,7 +169,12 @@ export function createRooms({ grants, spaces, store, resolve }) {
           .then(() => cooldowns.get(key))
           .catch(() => undefined)
       )?.until;
-      if (Number.isFinite(until)) cooling.set(key, until);
+      // A concurrent admission may have raised the deadline during the read.
+      until = Math.max(
+        cooling.get(key) ?? 0,
+        Number.isFinite(until) ? until : 0,
+      );
+      if (until > Date.now()) cooling.set(key, until);
     }
     if (until > Date.now()) return until;
     cooling.delete(key);
@@ -180,22 +196,47 @@ export function createRooms({ grants, spaces, store, resolve }) {
 
   async function admitFresh(actor, room) {
     const session = await grant("participant", actor);
-    const key = actor + " " + room.authority;
-    const waiting = await cooldownUntil(key);
-    if (waiting) throw slowDown(waiting);
+    const participant = actor + " pds";
+    const authority = actor + " " + room.authority;
+    const waiting = Math.max(
+      (await cooldownUntil(participant)) ?? 0,
+      (await cooldownUntil(authority)) ?? 0,
+      // Either deadline can advance while the lookups are pending.
+      cooling.get(participant) ?? 0,
+      cooling.get(authority) ?? 0,
+    );
+    if (waiting > Date.now()) throw slowDown(waiting);
     let credential;
     try {
       credential = await spaces.authorize(session, room.uri, room.authority);
     } catch (error) {
       console.warn(JSON.stringify(admitFailure(error)));
-      if (rateLimited(error)) {
-        const until = Date.now() + cooldownSeconds(error.retryAfter) * 1000;
+      const key = cooldownKey(error, actor, room.authority);
+      if (key) {
+        // Concurrent 429s never shorten the deadline: the longest wins, here
+        // and in the store (one atomic max in the Durable Object).
+        let until = Math.max(
+          cooling.get(key) ?? 0,
+          Date.now() + cooldownSeconds(error.retryAfter) * 1000,
+        );
+        const stored = await Promise.resolve()
+          .then(() => cooldowns.raise(key, { until }))
+          .catch(() => undefined);
+        // Store replies can arrive out of order, including failures.
+        until = Math.max(
+          until,
+          cooling.get(key) ?? 0,
+          Number.isFinite(stored?.until) ? stored.until : 0,
+        );
         cooling.set(key, until);
-        await Promise.resolve()
-          .then(() => cooldowns.set(key, { until }))
-          .catch(() => {});
         throw slowDown(until);
       }
+      if (limitedBy(error))
+        throw new RoomError(
+          "Unavailable",
+          "Your account's server is busy. Try again shortly.",
+          { cause: error },
+        );
       // The grant is kept either way: reconnecting replaces it.
       if (needsReconnect(error))
         throw new RoomError(

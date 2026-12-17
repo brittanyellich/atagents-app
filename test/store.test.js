@@ -100,3 +100,17 @@ test("reads of a missing key and deletes of a gone key stay quiet", async () => 
     { message: "Session storage unavailable." },
   );
 });
+
+test("raise keeps the later cooldown deadline", async () => {
+  const memory = expiringStore(60_000);
+  assert.deepEqual(memory.raise("k", { until: 20 }), { until: 20 });
+  assert.deepEqual(memory.raise("k", { until: 10 }), { until: 20 });
+  assert.deepEqual(memory.raise("k", { until: 30 }), { until: 30 });
+  let sent;
+  const cloud = cloudStore("space-cooldowns", 60_000, async (_url, init) => {
+    sent = init.method;
+    return Response.json({ until: 30 });
+  });
+  assert.deepEqual(await cloud.raise("k", { until: 10 }), { until: 30 });
+  assert.equal(sent, "PATCH");
+});

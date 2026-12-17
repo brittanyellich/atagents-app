@@ -354,3 +354,135 @@ test("a removed member is refused on the next read despite a 429 elsewhere", asy
   members.get(ROOM_A).delete(AGENT);
   await assert.rejects(rooms.history(AGENT, ROOM_A), { code: "NotMember" });
 });
+
+test("a 429 from the participant's own PDS waits out its Retry-After for that actor", async () => {
+  const { rooms, spaces, calls } = setup();
+  const real = spaces.authorize;
+  spaces.authorize = async (...args) => {
+    calls.push(["authorize", args[0].did, args[1]]);
+    throw Object.assign(new Error("busy"), {
+      step: "getDelegationToken",
+      status: 429,
+      retryAfter: 600,
+    });
+  };
+  await assert.rejects(rooms.history(AGENT, ROOM_A), (error) => {
+    assert.equal(error.code, "RateLimited");
+    assert.ok(error.retryAfter > 590);
+    return true;
+  });
+  spaces.authorize = real;
+  // Every room, any authority, for that actor: no upstream call.
+  await assert.rejects(rooms.history(AGENT, OTHER_ROOM), {
+    code: "RateLimited",
+  });
+  await assert.rejects(
+    rooms.send(AGENT, ROOM_B, { messageId: "m", text: "x" }),
+    { code: "RateLimited" },
+  );
+  assert.equal(authorizes(calls).length, 1);
+  // Other actors aren't affected.
+  await rooms.history(OWNER, ROOM_A);
+});
+
+test("concurrent 429s keep the longest deadline", async () => {
+  const stores = new Map();
+  const store = (name, ttl) => {
+    if (!stores.has(name)) stores.set(name, expiringStore(ttl));
+    return stores.get(name);
+  };
+  const { rooms, spaces } = setup({ store });
+  let n = 0;
+  spaces.authorize = async () => {
+    throw limited(n++ === 0 ? 600 : 10);
+  };
+  await Promise.allSettled([
+    rooms.send(AGENT, ROOM_A, { messageId: "a", text: "1" }),
+    rooms.send(AGENT, ROOM_B, { messageId: "b", text: "2" }),
+  ]);
+  const saved = stores.get("space-cooldowns").get(AGENT + " " + OWNER);
+  assert.ok(saved.until - Date.now() > 590_000);
+  const restarted = setup({ store });
+  await assert.rejects(restarted.rooms.history(AGENT, ROOM_A), (error) =>
+    error.retryAfter > 590 ? true : assert.fail(String(error.retryAfter)),
+  );
+});
+
+for (const delayed of ["read", "raise", "failed read", "failed raise"]) {
+  test("a late " + delayed + " cannot shorten the live cooldown", async () => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const method = delayed.endsWith("read") ? "get" : "raise";
+    const store = (name, ttl) => {
+      const data = expiringStore(ttl);
+      if (name !== "space-cooldowns") return data;
+      const original = data[method];
+      let first = true;
+      data[method] = async (key, ...args) => {
+        const result = original(key, ...args);
+        if (key === AGENT + " " + OWNER && first) {
+          first = false;
+          started.resolve();
+          await release.promise;
+          if (delayed.startsWith("failed")) throw new Error("offline");
+        }
+        return result;
+      };
+      return data;
+    };
+    const { rooms, spaces } = setup({ store });
+    let calls = 0;
+    spaces.authorize = async () => {
+      calls++;
+      throw limited(method === "raise" && calls === 1 ? 10 : 600);
+    };
+    const send = (room, id) =>
+      rooms.send(AGENT, room, { messageId: id, text: "test" });
+    const pending = send(ROOM_A, "a").catch((error) => error);
+    // Both writes must pass admission before the first PATCH is visible.
+    const second = method === "raise" ? send(ROOM_B, "b") : undefined;
+    await started.promise;
+    await assert.rejects(
+      second ?? send(ROOM_B, "b"),
+      (e) => e.retryAfter > 590,
+    );
+    release.resolve();
+    assert.ok((await pending).retryAfter > 590);
+    await assert.rejects(
+      rooms.history(AGENT, ROOM_A),
+      (e) => e.retryAfter > 590,
+    );
+    assert.equal(calls, method === "raise" ? 2 : 1);
+  });
+}
+
+test("a PDS cooldown raised during a room lookup prevents another admission", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const store = (name, ttl) => {
+    const data = expiringStore(ttl);
+    if (name === "space-cooldowns") {
+      const get = data.get;
+      data.get = (key) => {
+        if (key !== AGENT + " " + OWNER) return get(key);
+        started.resolve();
+        return release.promise;
+      };
+    }
+    return data;
+  };
+  const { rooms, spaces } = setup({ store });
+  let calls = 0;
+  spaces.authorize = async () => {
+    calls++;
+    throw Object.assign(limited(600), { step: "getDelegationToken" });
+  };
+  const pending = rooms.history(AGENT, ROOM_A);
+  await started.promise;
+  await assert.rejects(rooms.history(AGENT, OTHER_ROOM), {
+    code: "RateLimited",
+  });
+  release.resolve();
+  await assert.rejects(pending, { code: "RateLimited" });
+  assert.equal(calls, 1);
+});

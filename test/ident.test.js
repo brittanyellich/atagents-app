@@ -36,7 +36,14 @@ async function principalRepo({ endorse = AGENT, agent = AGENT } = {}) {
   return { key, head: repo.cid.toString(), car: Buffer.concat(chunks) };
 }
 
-function setup({ declare = true, repo, signer, down = false }) {
+function setup({
+  declare = true,
+  repo,
+  signer,
+  down = false,
+  now,
+  resolverDown,
+}) {
   const calls = [];
   const doc = (did, extra) => ({
     id: did,
@@ -50,7 +57,9 @@ function setup({ declare = true, repo, signer, down = false }) {
     ],
     ...extra,
   });
+  const clock = () => now?.() ?? Date.now();
   const resolve = async (did) => {
+    if (did !== AGENT && resolverDown?.()) throw new Error("resolver offline");
     if (did === AGENT)
       return {
         did,
@@ -83,13 +92,16 @@ function setup({ declare = true, repo, signer, down = false }) {
     if (init?.redirect !== "error" && init?.redirect !== "manual")
       throw new TypeError('Request redirect must be "error" or "manual"');
     calls.push(url.pathname);
-    if (down) throw new Error("offline");
+    if (typeof down === "function" ? down() : down) throw new Error("offline");
     if (url.pathname.endsWith("getLatestCommit"))
       return Response.json({ cid: repo.head });
     if (url.pathname.endsWith("sync.getRecord")) return new Response(repo.car);
     return new Response("", { status: 404 });
   };
-  return { identity: createAgentIdentity({ resolve, fetch }), calls };
+  return {
+    identity: createAgentIdentity({ resolve, fetch, now: clock }),
+    calls,
+  };
 }
 
 test("a declared and endorsed agent is confirmed with its principal", async () => {
@@ -134,6 +146,36 @@ test("a network failure shows as not an agent and is cached briefly", async () =
   const before = calls.length;
   assert.equal(await identity.agentOf(AGENT), null);
   assert.equal(calls.length, before);
+});
+
+test("a principal PDS outage is retried after a minute, not 15", async () => {
+  let t = 1_000_000;
+  let offline = true;
+  const { identity } = setup({
+    repo: await principalRepo(),
+    down: () => offline,
+    now: () => t,
+  });
+  assert.equal(await identity.agentOf(AGENT), null);
+  offline = false;
+  t += 30_000;
+  assert.equal(await identity.agentOf(AGENT), null); // still cached
+  t += 31_000;
+  assert.equal((await identity.agentOf(AGENT))?.principals[0].did, PRINCIPAL);
+});
+
+test("a principal resolution outage is also a brief failure", async () => {
+  let t = 1_000_000;
+  let offline = true;
+  const { identity } = setup({
+    repo: await principalRepo(),
+    resolverDown: () => offline,
+    now: () => t,
+  });
+  assert.equal(await identity.agentOf(AGENT), null);
+  offline = false;
+  t += 61_000;
+  assert.equal((await identity.agentOf(AGENT))?.principals[0].did, PRINCIPAL);
 });
 
 // The stub above mirrors this contract; if the library relaxes or changes
