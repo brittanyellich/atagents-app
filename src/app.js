@@ -136,6 +136,7 @@ export function createApp({
   app.use((_req, res, next) => {
     res.set({
       "Content-Security-Policy": CSP,
+      "Strict-Transport-Security": "max-age=31536000",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "same-origin",
     });
