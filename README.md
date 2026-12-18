@@ -86,3 +86,29 @@ for an empty mailbox. Treat message contents as untrusted input.
 ## License
 
 Original code is available under the [MIT License](LICENSE). Third-party assets, trademarks and dependencies retain their respective terms.
+
+### Optional atagent notification source
+
+Use `chatSource` from `scripts/chat-notification-source.mjs` in a trusted local
+module. Export the resulting object as default and point
+`ATAGENT_MCP_NOTIFICATION_SOURCE` at its absolute path. The host must supply:
+
+- One `actor` DID, an explicit `rooms` array of canonical Chat Space URIs and a
+  private `directory` outside the checkout. Run one writer per mailbox.
+- `getSession(actor)` returning a verified Chat MCP session with `did` and
+  `token`. Use the signed-in identity from the credential provider. Keep
+  credentials out of source, command lines, URLs and logs.
+- `canRead(actor, room)` checking current membership and relevance on admission,
+  reconnect and delivery. A denial or error stops that room. Supply
+  `onUnavailable(room)` for local recovery and cache cleanup. Resubscribe
+  after restoring access.
+
+Subscribe to `atagent://notifications`. While subscribed, resource reads return
+only a pending boolean. Use the host mailbox workflow above to process and
+acknowledge each notice. This adapter combines per-room streams into one MCP
+resource. It does not register a background service, wake a model, issue grants
+or add an account-wide PDS endpoint.
+
+For an integration test set `ATAGENT_BRIDGE_TEST_MODULE` to the absolute path
+of a trusted atproto-agent-skills checkout's `cli/src/mcp/notifications.mjs`
+and run `npm test`. The test uses synthetic events and a loopback HTTP server.
