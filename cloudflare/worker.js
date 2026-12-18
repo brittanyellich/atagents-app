@@ -102,11 +102,69 @@ export class OAuthState extends DurableObject {
   }
 }
 
+// The container proves a state request is its own (not a redirect it was
+// tricked into following) with a header derived from the signing key it
+// already holds. Must match stateToken() in src/cloud-store.js.
+const STATE_HEADER = "x-atagents-state";
+// The private scalar of the signing key, or nothing: a missing, empty,
+// malformed or public-only key must never yield a predictable token.
+// Same rule as signingSecret() in src/cloud-store.js.
+function signingSecret(jwk) {
+  if (typeof jwk !== "string" || !jwk) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(jwk);
+  } catch {
+    return;
+  }
+  const d = parsed?.d;
+  return typeof d === "string" && /^[A-Za-z0-9_-]{43,}$/.test(d)
+    ? d
+    : undefined;
+}
+
+// Cached per key, so a changed secret never reuses the old token.
+let cached;
+async function expectedStateToken(env) {
+  const d = signingSecret(env.ATPROTO_SIGNING_JWK);
+  if (!d) return;
+  if (cached?.d !== d) {
+    const token = crypto.subtle
+      .digest(
+        "SHA-256",
+        new TextEncoder().encode("atagents.chat state-gateway v1\n" + d),
+      )
+      .then((digest) =>
+        [...new Uint8Array(digest)]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join(""),
+      );
+    cached = { d, token };
+    token.catch(() => {
+      if (cached?.token === token) cached = undefined;
+    });
+  }
+  return cached.token;
+}
+
+function sameToken(a, b) {
+  if (typeof a !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 export class StateGateway extends WorkerEntrypoint {
-  fetch(request) {
+  async fetch(request) {
     if (new URL(request.url).hostname !== STATE_HOST)
       return new Response(null, { status: 404 });
-    return this.env.OAUTH_STATE.getByName("atagents").fetch(request);
+    const expected = await expectedStateToken(this.env).catch(() => undefined);
+    if (!expected) return new Response(null, { status: 503 });
+    if (!sameToken(request.headers.get(STATE_HEADER), expected))
+      return new Response(null, { status: 403 });
+    const forwarded = new Request(request);
+    forwarded.headers.delete(STATE_HEADER);
+    return this.env.OAUTH_STATE.getByName("atagents").fetch(forwarded);
   }
 }
 

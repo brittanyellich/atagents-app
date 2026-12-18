@@ -25,8 +25,80 @@ export function retryAfterSeconds(response) {
   return value && /^\d{1,10}$/.test(value.trim()) ? Number(value) : undefined;
 }
 
+// Bounds on what an untrusted PDS can make one request read.
+export const RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
+export const MAX_PAGES = 50;
+export const MAX_ITEMS = 5000;
+export const MAX_WRITERS = 200;
+
+const tooLarge = () => new SpaceError(502, { error: "ResponseTooLarge" });
+
+async function readText(response, max = RESPONSE_MAX_BYTES) {
+  const declared = Number(response.headers?.get?.("content-length"));
+  if (declared > max) {
+    await response.body?.cancel?.().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body?.getReader) return (await response.text?.()) ?? "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// Follows a remote cursor with a page and item budget, and stops if the
+// cursor doesn't advance. `next(cursor)` returns { items, cursor }.
+export async function paginate(
+  next,
+  { maxPages = MAX_PAGES, maxItems = MAX_ITEMS } = {},
+) {
+  const out = [];
+  const seen = new Set();
+  let cursor;
+  for (let page = 0; page < maxPages; page++) {
+    const { items, cursor: after } = await next(cursor);
+    if (!Array.isArray(items)) throw new SpaceError(502, { error: "BadPage" });
+    out.push(...items);
+    if (out.length > maxItems)
+      throw new SpaceError(502, { error: "TooManyItems" });
+    if (!items.length || !after || typeof after !== "string") return out;
+    if (seen.has(after)) return out;
+    seen.add(after);
+    cursor = after;
+  }
+  throw new SpaceError(502, { error: "TooManyPages" });
+}
+
+// A repo host must not point at this deployment's private network names.
+export function checkPds(pds, { allowHttp = false } = {}) {
+  let url;
+  try {
+    url = new URL(pds);
+  } catch {
+    throw new SpaceError(502, { error: "UnknownRepo" });
+  }
+  if (
+    !(url.protocol === "https:" || (allowHttp && url.protocol === "http:")) ||
+    url.username ||
+    url.password ||
+    /(^|\.)internal\.?$/i.test(url.hostname)
+  )
+    throw new SpaceError(502, { error: "ForbiddenHost" });
+  return url;
+}
+
 async function parse(response) {
-  const text = await response.text();
+  const text = await readText(response);
   let body;
   try {
     body = text ? JSON.parse(text) : {};
@@ -54,7 +126,12 @@ const bytes = (value) => Uint8Array.from(Buffer.from(value.$bytes, "base64"));
 // uses it. Calls an account makes go through its OAuth session; reads of a
 // room's data use a Space credential the room's authority issues, signed
 // with a fresh P-256 key, against the PDS that hosts each repo.
-export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
+// `allowHttp` is for a local development PDS only.
+export function createSpaces({
+  resolve,
+  fetch: fetchImpl = fetch,
+  allowHttp = false,
+}) {
   const hosts = new Map();
   async function host(did) {
     if (!hosts.has(did))
@@ -64,6 +141,7 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
           (identity) => {
             if (!identity?.pds)
               throw new SpaceError(502, { error: "UnknownRepo" });
+            checkPds(identity.pds, { allowHttp });
             return identity;
           },
           (error) => {
@@ -80,9 +158,10 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
       await session.fetchHandler(
         "/xrpc/" + nsid + query(params ?? {}),
         body === undefined
-          ? { method }
+          ? { method, redirect: "error" }
           : {
               method,
+              redirect: "error",
               headers: { "content-type": "application/json" },
               body: JSON.stringify(body),
             },
@@ -98,6 +177,7 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
     });
     return fetchImpl(new URL("/xrpc/" + nsid + query(params), pds), {
       headers: { ...headers, ...extra },
+      redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
   }
@@ -182,6 +262,7 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
         new URL("/xrpc/com.atproto.space.authorizeSpaceSync", pds),
         {
           method: "POST",
+          redirect: "error",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             space,
@@ -198,21 +279,20 @@ export function createSpaces({ resolve, fetch: fetchImpl = fetch }) {
     },
 
     async listWriters(credential) {
-      const repos = [];
-      let cursor;
-      do {
-        const page = await parse(
-          await signed(
-            credential,
-            credential.authority,
-            "com.atproto.space.listWriters",
-            { space: credential.space, cursor },
-          ),
-        );
-        repos.push(...page.repos);
-        cursor = page.repos.length ? page.cursor : undefined;
-      } while (cursor);
-      return repos;
+      return paginate(
+        async (cursor) => {
+          const page = await parse(
+            await signed(
+              credential,
+              credential.authority,
+              "com.atproto.space.listWriters",
+              { space: credential.space, cursor },
+            ),
+          );
+          return { items: page.repos, cursor: page.cursor };
+        },
+        { maxPages: 10, maxItems: MAX_WRITERS },
+      );
     },
 
     async listRecords(credential, repo, collection, { cursor, limit } = {}) {

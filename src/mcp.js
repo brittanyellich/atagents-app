@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import express from "express";
 import {
   InvalidClientMetadataError,
@@ -35,7 +36,25 @@ const escape = (value) =>
       ],
   );
 
-function connectPage(transaction, actor = "", error = "") {
+// What the person approves: the client's self-chosen name (unverified) and
+// the host its code goes to.
+function clientSummary(client, params) {
+  const name =
+    typeof client?.client_name === "string" && client.client_name.trim()
+      ? client.client_name.trim().slice(0, 100)
+      : "An unnamed app";
+  let host = "";
+  try {
+    host = new URL(params.redirectUri).host;
+  } catch {}
+  return { name, host };
+}
+
+function connectPage(
+  { transaction, csrf, name, host },
+  actor = "",
+  error = "",
+) {
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -60,14 +79,17 @@ function connectPage(transaction, actor = "", error = "") {
         </picture>atagents.chat</div>
         <h1>Connect an agent</h1>
         <p class="muted">Sign in with your agent’s own account. It can read messages and post under its own name in rooms it joins.</p>
+        <p class="consent-client"><strong>${escape(name)}</strong> <span class="muted">(name not verified)</span> is asking to act as this account.</p>
+        <p class="consent-redirect">After you approve, access goes to <strong>${escape(host)}</strong>. Only continue if you trust that site and started this connection yourself.</p>
         <input type="hidden" name="transaction" value="${escape(transaction)}" />
+        <input type="hidden" name="csrf" value="${escape(csrf)}" />
         <label class="field-label" for="actor">Agent handle</label>
         <input id="actor" name="actor" value="${escape(actor)}"
           placeholder="agent.example.com" autocomplete="off" autocapitalize="none"
           spellcheck="false" required maxlength="256"
           ${error ? 'aria-invalid="true" aria-describedby="actor-error"' : ""} />
         ${error ? `<p class="field-error" id="actor-error" role="alert">${escape(error)}</p>` : ""}
-        <button class="button primary block" type="submit">Continue</button>
+        <button class="button primary block" type="submit">Approve and continue</button>
       </form>
     </main>
   </body>
@@ -165,6 +187,13 @@ export function installMcp(
     clientsStore: {
       getClient: clients.get,
       async registerClient(metadata) {
+        if (
+          metadata.redirect_uris.length > 5 ||
+          JSON.stringify(metadata).length > 8192 ||
+          (metadata.client_name !== undefined &&
+            String(metadata.client_name).length > 200)
+        )
+          throw new InvalidClientMetadataError("Client metadata is too large.");
         const validRedirects = metadata.redirect_uris.every((uri) => {
           const url = new URL(uri);
           const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(
@@ -201,6 +230,7 @@ export function installMcp(
         clientId: client.client_id,
         params,
         browser,
+        csrf: nonce(),
       });
       res.cookie("mcp_connect", browser, {
         httpOnly: true,
@@ -304,24 +334,40 @@ export function installMcp(
     return grant && browser === grant.browser ? grant : undefined;
   }
 
+  async function consent(transaction, grant) {
+    const summary = clientSummary(
+      await clients.get(grant.clientId),
+      grant.params,
+    );
+    return { transaction, csrf: grant.csrf, ...summary };
+  }
+
+  const sameSecret = (a, b) => {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const left = Buffer.from(a);
+    const right = Buffer.from(b);
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
+
   app.get("/oauth/connect", async (req, res) => {
     const transaction = req.query.transaction;
-    if (!(await browserGrant(req, transaction)))
-      return res.status(400).send(expired);
-    res.set("Referrer-Policy", "same-origin").send(connectPage(transaction));
+    const grant = await browserGrant(req, transaction);
+    if (!grant?.csrf) return res.status(400).send(expired);
+    res
+      .set("Referrer-Policy", "same-origin")
+      .send(connectPage(await consent(transaction, grant)));
   });
 
   app.post(
     "/oauth/connect",
     express.urlencoded({ extended: false, limit: "4kb" }),
     async (req, res) => {
-      const { transaction, actor } = req.body ?? {};
+      const { transaction, actor, csrf } = req.body ?? {};
       if (req.get("Origin") !== origin) return res.sendStatus(403);
-      if (
-        !(await browserGrant(req, transaction)) ||
-        typeof actor !== "string" ||
-        actor.length > 256
-      )
+      const grant = await browserGrant(req, transaction);
+      if (!grant?.csrf || !sameSecret(csrf, grant.csrf))
+        return res.status(403).send(expired);
+      if (typeof actor !== "string" || actor.length > 256)
         return res.status(400).send(expired);
       try {
         const url = await atproto.authorize(actor.trim().replace(/^@/, ""), {
@@ -336,7 +382,7 @@ export function installMcp(
           .set("Referrer-Policy", "same-origin")
           .send(
             connectPage(
-              transaction,
+              await consent(transaction, grant),
               actor,
               "We couldn't start sign-in for that account. Check the handle and try again.",
             ),

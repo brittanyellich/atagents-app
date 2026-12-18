@@ -3,12 +3,12 @@ import { createEvents } from "./events.js";
 import { createSafeFetch } from "@atproto-labs/fetch-node";
 import { JoseKey } from "@atproto/jwk-jose";
 import { createApp } from "./app.js";
-import { cloudStore } from "./cloud-store.js";
+import { cloudStore, signingSecret } from "./cloud-store.js";
 import { appOrigin } from "./config.js";
 import { AVATAR_MAX_BYTES, createAgentIdentity } from "./ident.js";
 import { createAtproto } from "./oauth.js";
 import { createRooms } from "./rooms.js";
-import { createSpaces } from "./spaces.js";
+import { createSpaces, RESPONSE_MAX_BYTES } from "./spaces.js";
 import { expiringStore } from "./store.js";
 
 const origin = appOrigin(process.env.APP_ORIGIN);
@@ -18,10 +18,20 @@ const key = cloud
   ? await JoseKey.fromJWK(JSON.parse(process.env.ATPROTO_SIGNING_JWK))
   : undefined;
 const store = cloud ? cloudStore : (_name, ttl) => expiringStore(ttl);
+// Keys derived from the signing key (no new secret). Rotating the signing
+// key makes stored upstream sessions unreadable: people sign in again.
+const signing = cloud
+  ? signingSecret(process.env.ATPROTO_SIGNING_JWK)
+  : undefined;
+if (cloud && !signing)
+  throw new Error("ATPROTO_SIGNING_JWK must be a private key.");
+const derived = (label) =>
+  createHash("sha256").update(label).update(signing).digest();
 const atproto = createAtproto(origin, {
   key,
   store,
   localPds: cloud ? undefined : process.env.LOCAL_PDS,
+  sessionKey: key ? derived("atagents.chat pds-sessions v1\n") : undefined,
 });
 const identity = createAgentIdentity({
   resolve: atproto.resolve,
@@ -29,15 +39,20 @@ const identity = createAgentIdentity({
     ? createSafeFetch({ timeout: 8000, responseMaxSize: AVATAR_MAX_BYTES })
     : fetch,
 });
-const spaces = createSpaces({ resolve: atproto.resolve });
+// Repo hosts come from DID documents anyone can publish: HTTPS to public
+// addresses only, no redirects, bounded bodies.
+const spaces = createSpaces({
+  resolve: atproto.resolve,
+  fetch: cloud
+    ? createSafeFetch({ timeout: 15000, responseMaxSize: RESPONSE_MAX_BYTES })
+    : fetch,
+  allowHttp: !cloud,
+});
 
 // Room-bound notify tokens: a key derived from the signing key in the
 // cloud (no new secret), a random one locally.
 const notifySecret = key
-  ? createHash("sha256")
-      .update("atagents.chat notify-token v1\n")
-      .update(JSON.parse(process.env.ATPROTO_SIGNING_JWK).d)
-      .digest()
+  ? derived("atagents.chat notify-token v1\n")
   : randomBytes(32);
 let events;
 const rooms = createRooms({

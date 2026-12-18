@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createApp } from "../src/app.js";
 import { cloudStore } from "../src/cloud-store.js";
+
+process.env.ATPROTO_SIGNING_JWK ??= JSON.stringify({ d: "s".repeat(43) });
 import { createAtproto } from "../src/oauth.js";
 import { createRooms } from "../src/rooms.js";
 import { MAX_TTL, expiringStore } from "../src/store.js";

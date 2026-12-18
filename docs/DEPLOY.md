@@ -56,7 +56,32 @@ workflow targets production only; the staging config is kept but unused.
 Actions › Deploy › Run workflow › `production`. The deploy job stops before
 deploying if the token, account ID or signing key is missing.
 
+### State hardening (gateway header, sealed sessions)
+
+No new secret is needed: both keys are derived from `ATPROTO_SIGNING_JWK`.
+
+- **State gateway header.** The container sends `x-atagents-state`, a hash of
+  the signing key. `StateGateway` refuses requests without it (403), and
+  refuses everything if the signing key is missing (503). The Worker and the
+  container image ship in the same deploy. A container still running the old
+  image gets 403s until it's replaced, which a deploy normally does.
+  Requests fail during that window; nothing falls back to unauthenticated.
+- **Sealed upstream sessions.** `pds-sessions` values are written as
+  AES-256-GCM (`aes-256-gcm/v1`), bound to their store key. Plaintext values
+  written before this release are still read so nobody is signed out. They
+  are replaced on the next write and expire within the store's 100-day TTL. A
+  value that won't decrypt reads as missing, and that person signs in again.
+  After 100 days, pass `acceptLegacy: false` to `sealedStore` to stop
+  reading plaintext.
+- **Rotating the signing key** changes both keys. Stored sessions then
+  become unreadable, so everyone reconnects their room and agent grants.
+  MCP connections stay listed but return `GrantRequired` until then.
+
 ## Rollback
+
+After the state hardening release, rolling back to an earlier version breaks
+stored upstream sessions. Older code can't read sealed values, so people
+have to sign in and reconnect.
 
 `npx wrangler@4.171.0 rollback` returns the production Worker to its
 previous version. Durable Object data (sessions, MCP connections, invitations)

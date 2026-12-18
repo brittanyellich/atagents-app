@@ -29,8 +29,51 @@ function cookies(req) {
       .split(";")
       .map((part) => part.trim().split("="))
       .filter(([name, value]) => name && value)
-      .map(([name, value]) => [name, decodeURIComponent(value)]),
+      .map(([name, value]) => {
+        try {
+          return [name, decodeURIComponent(value)];
+        } catch {
+          return [name, ""];
+        }
+      })
+      .filter(([, value]) => value),
   );
+}
+
+// A small fixed-window limit per key (IP or DID) for this one process.
+function rateLimit(max, windowMs, keyOf = (req) => req.ip) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 10_000)
+      for (const [key, entry] of hits) if (entry.reset <= now) hits.delete(key);
+    const key = keyOf(req) ?? "";
+    let entry = hits.get(key);
+    if (!entry || entry.reset <= now) {
+      entry = { count: 0, reset: now + windowMs };
+      hits.set(key, entry);
+    }
+    if (++entry.count > max) {
+      res.set("Retry-After", String(Math.ceil((entry.reset - now) / 1000)));
+      return res.status(429).json({ error: "RateLimited" });
+    }
+    next();
+  };
+}
+
+// Runs fn over items with at most `limit` in flight.
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i]);
+      }
+    }),
+  );
+  return out;
 }
 
 const CALLBACK_MESSAGES = {
@@ -69,7 +112,7 @@ export function createApp({
     const principals =
       binding &&
       (await Promise.all(
-        binding.principals.map(async (p) => ({
+        binding.principals.slice(0, 5).map(async (p) => ({
           did: p.did,
           handle: p.handle,
           avatar: Boolean((await identity.profile(p.did))?.avatar),
@@ -183,8 +226,12 @@ export function createApp({
     atproto.jwks ? res.json(atproto.jwks) : res.sendStatus(404),
   );
 
-  app.get("/api/resolve", async (req, res) => {
-    const account = await atproto.resolve(req.query.actor).catch(() => null);
+  const resolveLimit = rateLimit(30, 60_000);
+  app.get("/api/resolve", resolveLimit, async (req, res) => {
+    const actor = req.query.actor;
+    if (typeof actor !== "string" || !actor || actor.length > 512)
+      return res.status(400).json({ error: "InvalidActor" });
+    const account = await atproto.resolve(actor).catch(() => null);
     if (!account) return res.status(404).json({ error: "NotFound" });
     res.json(account);
   });
@@ -272,12 +319,17 @@ export function createApp({
     });
   });
 
-  app.get("/api/accounts", signedIn, async (req, res) => {
-    const dids = String(req.query.dids ?? "")
-      .split(",")
-      .filter(Boolean)
-      .slice(0, 50);
-    res.json({ accounts: await Promise.all(dids.map(describe)) });
+  const accountsLimit = rateLimit(30, 60_000, (req) => req.did);
+  app.get("/api/accounts", signedIn, accountsLimit, async (req, res) => {
+    const dids = [
+      ...new Set(
+        String(req.query.dids ?? "")
+          .slice(0, 50 * 2048)
+          .split(",")
+          .filter((did) => did.startsWith("did:") && did.length <= 2048),
+      ),
+    ].slice(0, 50);
+    res.json({ accounts: await mapLimit(dids, 8, describe) });
   });
 
   app.get("/api/agents", signedIn, async (req, res) => {
@@ -491,5 +543,23 @@ export function createApp({
   }
 
   app.use((_req, res) => res.sendStatus(404));
+  // No stack traces or internal paths: malformed bodies and the like get a
+  // short JSON error.
+  // eslint-disable-next-line no-unused-vars
+  app.use((error, _req, res, _next) => {
+    const status =
+      Number.isInteger(error?.status) &&
+      error.status >= 400 &&
+      error.status < 500
+        ? error.status
+        : 500;
+    if (status === 500) console.error("Unhandled error:", error?.name);
+    if (res.headersSent) return res.end();
+    res.status(status).json({
+      error: status === 500 ? "server_error" : "invalid_request",
+      error_description:
+        status === 500 ? "Something went wrong." : "The request was malformed.",
+    });
+  });
   return app;
 }
