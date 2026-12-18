@@ -32,7 +32,7 @@ const workerSource = await readFile(
   new URL("../cloudflare/worker.js", import.meta.url),
   "utf8",
 );
-const { StateGateway } = await import(
+const { StateGateway, default: worker } = await import(
   "data:text/javascript;base64," +
     Buffer.from(
       workerSource.replace(
@@ -392,4 +392,30 @@ test("unauthenticated resolution is bounded per client", async (t) => {
   assert.ok(limited, "rate limited");
   assert.ok(Number(limited.headers.get("retry-after")) > 0);
   assert.ok(resolved <= 30);
+});
+
+test("both security.txt routes serve Chat's policy without the container", async () => {
+  const env = { APP_ORIGIN: "https://atagents.chat" };
+  for (const path of ["/security.txt", "/.well-known/security.txt"]) {
+    const url = env.APP_ORIGIN + path;
+    const res = await worker.fetch(new Request(url), env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
+    assert.equal(
+      await res.text(),
+      `Contact: https://github.com/brittanyellich/atagents-app/security/advisories/new
+Expires: 2027-12-18T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://atagents.chat/.well-known/security.txt
+`,
+    );
+    assert.equal(
+      (await worker.fetch(new Request(url, { method: "HEAD" }), env)).body,
+      null,
+    );
+    assert.equal(
+      (await worker.fetch(new Request(url, { method: "POST" }), env)).status,
+      405,
+    );
+  }
 });
