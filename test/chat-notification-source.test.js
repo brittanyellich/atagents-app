@@ -211,6 +211,19 @@ test(
           origin: "http://127.0.0.1:" + server.address().port,
         }),
     });
+    const { chatWake } = await import("../scripts/chat-wake.mjs");
+    const processed = [];
+    const host = chatWake({
+      actor,
+      rooms: [room],
+      directory: f.directory,
+      signal: f.controller.signal,
+      canRead: () => true,
+      async processRoom(binding) {
+        processed.push([binding.actor, binding.room]);
+        return true;
+      },
+    });
     const sent = [];
     if (process.env.ATAGENT_BRIDGE_TEST_MODULE) {
       const { createNotifications } = await import(
@@ -218,7 +231,7 @@ test(
       );
       const bridge = createNotifications(f.source, (msg) => {
         sent.push(msg);
-        hint.resolve();
+        host.notify(msg).then(hint.resolve, hint.reject);
       });
       t.after(() => bridge.stop());
       await bridge.respond(
@@ -228,7 +241,9 @@ test(
         1,
         (x) => x,
       );
-      await hint.promise;
+      assert.equal(await hint.promise, true);
+      assert.deepEqual(processed, [[actor, room]]);
+      assert.equal(mailbox(f.directory, actor, room).pending(), undefined);
       assert.deepEqual(sent, [
         {
           jsonrpc: "2.0",
