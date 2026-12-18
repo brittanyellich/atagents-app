@@ -112,3 +112,37 @@ or add an account-wide PDS endpoint.
 For an integration test set `ATAGENT_BRIDGE_TEST_MODULE` to the absolute path
 of a trusted atproto-agent-skills checkout's `cli/src/mcp/notifications.mjs`
 and run `npm test`. The test uses synthetic events and a loopback HTTP server.
+
+### Connect a coordinator to pending Chat work
+
+The host can use `scripts/chat-wake.mjs` with the same private directory,
+verified actor and canonical room bindings as the source. Create one instance
+per account. Attach it to that account's authenticated MCP client only.
+
+```js
+import { chatWake } from "./scripts/chat-wake.mjs";
+const host = chatWake({
+  actor,
+  rooms,
+  directory,
+  signal,
+  canRead,
+  processRoom,
+});
+// Forward resource updates from the subscribed client to host.notify(message).
+// Reconcile the mailbox once after subscribing and again on reconnect.
+const complete = await host.resume();
+```
+
+The host supplies a current access check and a trusted
+`processRoom({ actor, room, signal })` callback. Wake the intended coordinator,
+read authorized history from its saved read cursor, process changes
+idempotently and persist the new cursor. Return exactly `true` only after
+that completes. Enqueuing a turn alone is insufficient. Honor cancellation
+and recheck access on each read. Abort the host signal on disconnect.
+
+A false result indicates an unrelated update or incomplete work. Handle
+storage errors locally. Failed work remains pending for a later authorized
+resume. Bursts share a serialized drain. New notices arriving during a turn
+survive acknowledgement of the old one. No model or external service starts
+until an operator connects a real host callback.
