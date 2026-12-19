@@ -40,3 +40,30 @@ test("reject writable or substituted pins and service account", () => {
     checkOwner(dir, file, "irishost:502\n", "irishost", "502"),
   );
 });
+
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+test("root helper rejects ACLs and failed inspection before loading host code", () => {
+  const src = readFileSync("operator/approve.sh", "utf8");
+  const gate = src.slice(
+    src.indexOf("check_pin_tree()"),
+    src.indexOf('[ -f "$pin" ]'),
+  );
+  assert.match(gate, /IrisHost "\$pin" -prune .* -acl/);
+  assert.ok(src.indexOf("check_pin_tree || exit 1") < src.indexOf("cd /Users"));
+  for (const [entry, rc, ok] of [
+    ["", 0, true],
+    ["", 1, false],
+    ["/Library/IrisHost", 0, false],
+    ["/Library/IrisHost/owner", 0, false],
+  ]) {
+    const cmd =
+      'pin=/Library/IrisHost/owner; inspect(){ echo "$entry"; return "$rc"; }\n' +
+      gate.replace("/usr/bin/find", "inspect");
+    assert.equal(
+      spawnSync("/bin/sh", ["-c", cmd], { env: { entry, rc: String(rc) } })
+        .status === 0,
+      ok,
+    );
+  }
+});

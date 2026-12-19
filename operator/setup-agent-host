@@ -28,6 +28,7 @@ fi
 [ "${SUDO_USER:-}" = "$owner" ] && [ "$(id -un "$owner")" = "$owner" ] || fail 'wrong owner'
 [ "$(id -u "$owner")" -ge 501 ] || fail 'system owner'
 [ "$(dscl . -read "/Users/$owner" UniqueID)" = "UniqueID: $(id -u "$owner")" ] || fail 'local owner required'
+[ "${SUDO_UID:-}" = "$(id -u "$owner")" ] || fail 'sudo UID mismatch'
 owner_admin=$(dseditgroup -o checkmember -m "$owner" admin) || fail 'owner admin lookup'
 case "$owner_admin" in "yes $owner is a member of admin"*) ;; *) fail 'owner must be a local administrator';; esac
 trusted() {
@@ -50,6 +51,10 @@ for path in "$home" "$out" "$plist"; do
 done
 # Atomic reservation. Leave on failure for manual inspection.
 mkdir "$runtime/provisioning"
+# Reserve the future per-host owner pin without enabling a transport.
+( set -C; printf '%s:%s\n' "$SUDO_USER" "$SUDO_UID" > "$runtime/owner" )
+chmod 644 "$runtime/owner"
+trusted "$runtime/owner"
 users=$(dscl . -list /Users)
 if printf '%s\n' "$users" | grep -ixq "$host" || id "$host" >/dev/null 2>&1; then fail 'existing host account'; fi
 groups=$(dscl . -list /Groups)
