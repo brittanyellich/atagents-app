@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { serverInstructions } from "./agents.js";
 import express from "express";
 import {
   InvalidClientMetadataError,
@@ -110,6 +111,7 @@ export function installMcp(
 ) {
   store ??= (_name, ttl) => expiringStore(ttl);
   const resource = new URL("/mcp", origin);
+  const metadataUrl = getOAuthProtectedResourceMetadataUrl(resource);
   const clients = store("clients", REGISTRATION_TTL);
   const pending = store("pending", CONNECT_TTL);
   const codes = store("codes", CODE_TTL);
@@ -308,6 +310,12 @@ export function installMcp(
     },
   };
 
+  // RFC 9728 root form of the protected-resource metadata, the same document
+  // as the path form (clients differ in which they try first).
+  app.get("/.well-known/oauth-protected-resource", (req, _res, next) => {
+    req.url = "/.well-known/oauth-protected-resource/mcp";
+    next();
+  });
   app.use(
     mcpAuthRouter({
       provider,
@@ -424,13 +432,28 @@ export function installMcp(
       if (req.get("Origin") && req.get("Origin") !== origin)
         return res.sendStatus(403);
       res.set("Cache-Control", "no-store");
+      // A 401 also says, in plain words, where sign-in starts.
+      const json = res.json.bind(res);
+      res.json = (body) =>
+        json(
+          res.statusCode === 401 && body && typeof body === "object"
+            ? {
+                ...body,
+                message:
+                  "Sign in first: connect through OAuth. The protected-resource metadata is at " +
+                  metadataUrl +
+                  ".",
+                resource_metadata: metadataUrl,
+              }
+            : body,
+        );
       next();
     },
     requireBearerAuth({
       verifier: provider,
       requiredScopes: [MCP_SCOPE],
       expectedResource: resource,
-      resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource),
+      resourceMetadataUrl: metadataUrl,
     }),
   );
   app.post("/mcp", express.json({ limit: "32kb" }), async (req, res) => {
@@ -518,7 +541,10 @@ const ROOM = z
 // The pilot's contract (start / send / history), addressed by room URI, plus
 // list_rooms. Every call acts as the connected agent's own DID.
 export function createMcpServer(rooms, did) {
-  const server = new McpServer({ name: "atagents.chat", version: "0.1.0" });
+  const server = new McpServer(
+    { name: "atagents.chat", version: "0.1.0" },
+    { instructions: serverInstructions() },
+  );
   const tool = (name, options, fn) =>
     server.registerTool(name, options, async (input) => {
       try {

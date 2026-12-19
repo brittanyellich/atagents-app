@@ -1,3 +1,4 @@
+import { llmsTxt } from "./agents.js";
 import { callbackFailure } from "./diagnostics.js";
 import express from "express";
 import { fileURLToPath } from "node:url";
@@ -218,6 +219,9 @@ export function createApp({
   }
 
   app.get("/health", (_req, res) => res.sendStatus(204));
+  app.get("/llms.txt", (_req, res) =>
+    res.type("text/plain; charset=utf-8").send(llmsTxt(origin)),
+  );
   app.use(express.static(PUBLIC, { index: "index.html", maxAge: 0 }));
   app.get("/oauth-client-metadata.json", (_req, res) =>
     res.json(atproto.clientMetadata),
