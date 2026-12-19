@@ -10,9 +10,9 @@ Disabled by default. This is a trusted host adapter and a hosted callback on Cha
 
 ## Trusted host flow
 
-Import irisPhone from scripts/iris-phone.mjs. Call it with the pinned did, privateKey (KeyObject), and an onEnded callback that stops the listener and marks this connection disconnected. Keep the result in the host process. Show only its link in Iris’s private Paseo conversation. Never paste credentials into Paseo.
+Import irisPhone from scripts/iris-phone.mjs. Call it with the pinned did, privateKey (KeyObject), and an onEnded callback that stops the listener and marks this connection disconnected. Keep the result in the host process. Use the [isolated operator](../operator/README.md) to render the link as a QR code in a fresh password-authenticated Terminal. Never send the link or credentials through chat or Paseo.
 
-Open the link within five minutes. Check atagents.chat, the DID and the request context. Tap Continue. Use 1Password only on pds.crate.social and sign in as Iris. Return to the same host and call collect() once after confirmation. A failed preflight can be retried within the original deadline. No background polling. Use the returned object's fetch as the MCP transport fetch for https://atagents.chat/mcp and its /mcp/events stream. On a paused ReconnectRequired event, stop and mark disconnected. Reconnecting after a stream closes also checks authorization. Host restart loses this in-memory connection. Start again with fresh consent.
+Scan the code within five minutes. Check atagents.chat, the DID and the request context. Tap Continue. Use 1Password only on pds.crate.social and sign in as Iris. Press Enter in the same Terminal only after the phone shows “Iris approved”. The operator then calls collect() once. A failed preflight can be retried within the original deadline. No background polling. Use the returned object's fetch as the MCP transport fetch for https://atagents.chat/mcp and its /mcp/events stream. On a paused ReconnectRequired event, stop and mark disconnected. Reconnecting after a stream closes also checks authorization. Host restart loses this in-memory connection. Start again with fresh consent.
 
 ## Boundaries and emergency stop
 
