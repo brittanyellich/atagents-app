@@ -44,13 +44,13 @@ fi
 [ "${SUDO_UID:-}" = "$(id -u "$owner")" ] || fail 'sudo UID mismatch'
 owner_admin=$(dseditgroup -o checkmember -m "$owner" admin) || fail 'owner admin lookup'
 case "$owner_admin" in "yes $owner is a member of admin"*) ;; *) fail 'owner must be a local administrator';; esac
-trusted() {
+trusted() (
   [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] || fail 'unsafe runtime owner'
   mode=$(stat -f %Lp "$1")
   [ "$((0$mode & 022))" = 0 ] || fail 'writable runtime'
   listing=$(ls -lde "$1")
   [ "$(printf '%s\n' "$listing" | wc -l)" -eq 1 ] || fail 'unexpected ACL'
-}
+)
 for path in /Library /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
 # Walk every entry before running any release code. A traversal error is fatal.
 unsafe=$(find "$runtime" \( ! -user root -o -perm -4000 -o -perm -2000 -o -perm -020 -o -perm -002 -o -acl \

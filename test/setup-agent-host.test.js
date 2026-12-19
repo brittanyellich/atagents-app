@@ -189,3 +189,25 @@ test("receiver requires explicit non-admin, disabled shell, no token or unlock",
   );
   assert.notEqual(boot({ rows: rows.replace("sample", account) }), 0);
 });
+test("runtime permission checks cannot change the installation mode", () => {
+  const start = source.indexOf("trusted() ");
+  const end = source.indexOf("for path in /Library", start);
+  assert.ok(start >= 0 && end > start);
+  for (const mode of ["collector", "dedicated"]) {
+    const cmd = [
+      "set -eu",
+      "fail(){ exit 1; }",
+      'stat(){ case "$2" in %u) echo 0;; %Lp) echo 755;; *) exit 1;; esac; }',
+      "ls(){ echo fixture; }",
+      source.slice(start, end),
+      "trusted fixture",
+      'printf "%s" "$mode"',
+    ].join("\n");
+    const r = spawnSync("/bin/sh", ["-c", cmd], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", mode },
+    });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, mode);
+  }
+});
