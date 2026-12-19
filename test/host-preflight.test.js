@@ -42,6 +42,13 @@ test("include files, effective policy, labels, Homebrew and lookup errors", () =
     command: (p) => (p.endsWith("find") ? "" : "PASSWD: ALL"),
   };
   inspect("alex", false, io);
+  inspect("alex", false, {
+    ...io,
+    read: () => "@includedir /private/etc/sudoers.d",
+  });
+  assert.throws(() =>
+    inspect("alex", false, { ...io, read: () => "@include /extra" }),
+  );
   assert.throws(() => inspect("alex", true, io, ack));
   for (const change of [
     { command: (p) => (p.endsWith("find") ? "" : "NOPASSWD: ALL") },
@@ -59,7 +66,13 @@ test("include files, effective policy, labels, Homebrew and lookup errors", () =
     {
       entries: (p) => (p.endsWith("LaunchAgents") ? ["x.plist"] : []),
       stat: () => ({ uid: 0, isDirectory: () => true, isFile: () => true }),
-      command: (p) => (p.endsWith("plutil") ? "ai.paseo" : io.command(p)),
+      command: (p) =>
+        p.endsWith("plutil")
+          ? JSON.stringify({
+              Label: "com.example",
+              ProgramArguments: ["/bin/claude"],
+            })
+          : io.command(p),
     },
     {
       stat: (p) =>

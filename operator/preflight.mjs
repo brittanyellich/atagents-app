@@ -80,6 +80,16 @@ export function inspect(
     trust(path);
     const text = io.read(path);
     if (!text.trim() && path !== "/private/etc/sudoers") continue;
+    // The only allowed include is the complete directory walked above.
+    for (const line of text.replace(/\\\r?\n/g, "").split(/\r?\n/)) {
+      if (
+        /^\s*[@#]\s*include/i.test(line) &&
+        !/^\s*[@#]includedir\s+\/(?:private\/)?etc\/sudoers\.d\/?\s*$/i.test(
+          line,
+        )
+      )
+        fail();
+    }
     policy.push(text);
   }
   policy.push(io.command("/usr/bin/sudo", ["-n", "-l", "-U", owner]));
@@ -113,17 +123,25 @@ export function inspect(
     for (const n of io.entries(dir).filter((n) => n.endsWith(".plist"))) {
       const p = dir + "/" + n;
       if (!io.stat(p)?.isFile()) fail();
-      const label = io.command("/usr/bin/plutil", [
-        "-extract",
-        "Label",
-        "raw",
-        "-expect",
-        "string",
-        p,
-      ]);
-      if (!label) fail();
-      const tool = detect(label) || detect(n);
-      if (tool) hits.add(tool);
+      const job = JSON.parse(
+        io.command("/usr/bin/plutil", ["-convert", "json", "-o", "-", p]),
+      );
+      if (
+        typeof job.Label !== "string" ||
+        !job.Label ||
+        !Array.isArray(job.ProgramArguments ?? [])
+      )
+        fail();
+      for (const value of [
+        n,
+        job.Label,
+        job.Program ?? "",
+        ...(job.ProgramArguments ?? []),
+      ]) {
+        if (typeof value !== "string") fail();
+        const tool = detect(value.replaceAll("/", "."));
+        if (tool) hits.add(tool);
+      }
     }
   }
   for (const dir of ["/opt/homebrew", "/usr/local/Homebrew"]) {
