@@ -114,3 +114,20 @@ test("contact receipt passes only metadata and does not touch Chat", async (t) =
   assert.deepEqual(f.calls, []);
   assert.equal(f.records.get("a2a:one").event, "evt");
 });
+
+test("revoking policy during session lookup prevents opening and recording", async (t) => {
+  const f = fixture(t);
+  let allowed = true,
+    lookups = 0;
+  const session = f.config.getSession;
+  f.config.getSession = () => {
+    if (++lookups === 2) allowed = false;
+    return session();
+  };
+  f.config.authorize = () => allowed;
+  const host = f.restart();
+  host.box.receive("pending", { room, resumeCursor: "new" });
+  assert.deepEqual(await host.run(), { recorded: 0, deferred: true });
+  assert.deepEqual(f.calls, [["history", "initial"]]);
+  assert.equal(f.records.size, 0);
+});

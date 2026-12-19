@@ -15,10 +15,12 @@ export function inboxHost({
 }) {
   if (![getSession, authorize, record].every((fn) => typeof fn === "function"))
     throw Error("Missing host callbacks");
-  async function call(name, args) {
+  async function call(name, args, item) {
     const session = await getSession(actor);
     if (session?.did !== actor || typeof session.call !== "function")
       throw Error("Wrong Chat session");
+    if (item && (await authorize({ ...item })) !== true)
+      throw Error("Access unavailable");
     const result = await session.call(name, args);
     if (result?.code || result?.room !== room) throw Error("Chat unavailable");
     return result;
@@ -29,7 +31,8 @@ export function inboxHost({
     room,
     directory,
     initialCursor,
-    history: ({ cursor }) => call("history", { room, cursor }),
+    history: ({ cursor }) =>
+      call("history", { room, cursor }, { actor, peer, room, source: "chat" }),
     async canRead(ref) {
       const allowed = await authorize({ ...ref });
       if (typeof allowed !== "boolean") throw Error("Unknown policy");
@@ -48,7 +51,11 @@ export function inboxHost({
       deferred = batch.deferred;
     for (const item of batch.ready) {
       try {
-        if (item.source === "chat") await call("start", { room });
+        if (item.source === "chat") {
+          // start remembers the room. Recheck policy after obtaining the
+          // session, before opening it, and again before recording.
+          await call("start", { room }, item);
+        }
         if ((await authorize({ ...item })) !== true)
           throw Error("Access unavailable");
         // The storage callback must be idempotent and confirm durable receipt.
