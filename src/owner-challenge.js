@@ -1,7 +1,8 @@
 // Internal protocol only. No HTTP mount. The authenticated PDS adapter owns
 // the browser transaction, device binding and upstream credentials.
 import { createHash, verify } from "node:crypto";
-import { participant } from "./authority-lease.js";
+import { participantDispatch } from "./participant-dispatch.js";
+import { participant, validateRpKey } from "./authority-lease.js";
 import { nonce } from "./store.js";
 
 const policy = "chat-participant-v1:list_rooms,start,history,send";
@@ -115,7 +116,22 @@ export function checkChallenge(pins, { challenge, terms }, pickup, oauth) {
   return { digest: digest.toString("base64url"), until: t.expires };
 }
 
-export function ownerChallenge({ pins, store, pds, authority, dispatch }) {
+export function ownerChallenge({
+  pins,
+  store,
+  pds,
+  authority,
+  spaces,
+  changed,
+}) {
+  validateRpKey(pins);
+  const dispatch = participantDispatch({
+    agent: pins.agent,
+    pds,
+    spaces,
+    store,
+    changed,
+  });
   const tickets = store("pending", 300000);
   const config = Object.freeze({ ...pins });
   const {

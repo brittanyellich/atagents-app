@@ -25,4 +25,10 @@ The authenticated redemption adapter must return the original RP approval epoch 
 
 Chat challenges the independent relying party (RP) at pickup and on demand after expiry. The RP signs the exact UTF-8 JSON array in authority-lease.js with a dedicated pinned Ed25519 key only after checking current authorization, matching the registered configuration, approval digest, session commitment and unchanged epoch in one consistent read. Never use a general signing oracle. The last field is a fresh 32-byte nonce. The deadline starts before sending the challenge, so transport delay consumes the 60-second budget without trusting the RP clock. No background network polling. A failed renewal closes the capability. Discard leases on restart.
 
-The trusted dispatch adapter must check membership and the PDS grant on each use, call check immediately before effects and each stream delivery, and disconnect on abort. Return only bounded, sanitized data. Refresh rotates credentials internally. Start only selects an existing membership. No room creation, joining or management. Abort cannot undo an already committed effect. The RP transport, dispatch implementation, cleanup of withheld grants and live routing remain deployment prerequisites.
+## Per-call authorization
+
+The private dispatcher calls the authenticated PDS adapter on every operation, even within one lease. The adapter must resolve the opaque handle to its sealed family, call vlpds authorize with the family ID, current token and exact action, then return only the corresponding agent participant session. Reject failures and ambiguous replies. Never cache a positive authorization or fall back to account-wide grants.
+
+Each invocation uses fresh room admission. Listing checks every candidate, including remembered rooms. Start only opens an existing membership. Each Spaces call, room cache write and change notification checks the lease first. An accepted effect cannot be rolled back by a later stop. This path supports bounded operations only. Future streams need a fresh check on each delivery and immediate disconnect on abort.
+
+Authenticated transports, cleanup of withheld grants and live routing remain prerequisites. The dispatcher tests use synthetic adapters.

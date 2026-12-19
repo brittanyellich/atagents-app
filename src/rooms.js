@@ -131,6 +131,7 @@ export function createRooms({
   resolve,
   notify = () => undefined,
   changed = () => {},
+  check = () => {},
 }) {
   const known = store("rooms-known", MAX_TTL);
   const invites = store("invites", INVITE_TTL);
@@ -169,7 +170,10 @@ export function createRooms({
 
   async function remember(actor, uri) {
     const rooms = (await known.get(actor)) ?? [];
-    if (!rooms.includes(uri)) await known.set(actor, [...rooms, uri]);
+    if (!rooms.includes(uri)) {
+      check();
+      await known.set(actor, [...rooms, uri]);
+    }
   }
 
   function slowDown(until) {
@@ -250,7 +254,10 @@ export function createRooms({
           Date.now() + cooldownSeconds(error.retryAfter) * 1000,
         );
         const stored = await Promise.resolve()
-          .then(() => cooldowns.raise(key, { until }))
+          .then(() => {
+            check();
+            return cooldowns.raise(key, { until });
+          })
           .catch(() => undefined);
         // Store replies can arrive out of order, including failures.
         until = Math.max(
@@ -473,6 +480,23 @@ export function createRooms({
         if (error instanceof RoomError) throw error;
       }
       return [...uris].sort();
+    },
+
+    // Known URIs can outlive membership. Never return them unverified
+    // to an owner-approved participant.
+    async listAdmitted(actor) {
+      const result = [];
+      for (const uri of await this.list(actor)) {
+        check();
+        try {
+          await admit(actor, uri);
+          result.push(uri);
+        } catch (error) {
+          if (error.code !== "NotMember") throw error;
+        }
+      }
+      check();
+      return result;
     },
 
     async open(actor, roomUri) {
