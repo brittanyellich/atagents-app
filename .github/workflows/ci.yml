@@ -37,3 +37,46 @@ jobs:
       - name: Browser-to-agent chat round trip
         timeout-minutes: 5
         run: npm run test:e2e
+
+  operator-release:
+    name: Operator release manifest
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f
+        with:
+          node-version: "24.16.0"
+      - name: Build and seal the operator distribution
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tree="$RUNNER_TEMP/operator"
+          out="$RUNNER_TEMP/evidence"
+          mkdir -p "$tree/release" "$out"
+          git archive "$GITHUB_SHA" operator scripts src lexicons package.json package-lock.json LICENSE | tar -xf - -C "$tree/release"
+          cp "$(command -v node)" "$tree/node"
+          npm ci --prefix "$tree/release" --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund
+          (cd "$tree/release" && ../node --input-type=module -e 'await import("./operator/service.mjs"); await import("./operator/terminal.mjs")')
+          find "$tree/release" -type d -exec chmod 755 {} +
+          find "$tree/release" -type f -exec chmod 644 {} +
+          chmod 755 "$tree/node"
+          /usr/bin/perl operator/manifest.pl "$GITHUB_SHA" "$tree" > "$out/manifest.sha256"
+          COPYFILE_DISABLE=1 tar -czf "$out/operator.tar.gz" -C "$tree" node release
+          mkdir "$RUNNER_TEMP/roundtrip"
+          COPYFILE_DISABLE=1 tar -xzpf "$out/operator.tar.gz" -C "$RUNNER_TEMP/roundtrip"
+          /usr/bin/perl operator/manifest.pl "$GITHUB_SHA" "$RUNNER_TEMP/roundtrip" | cmp "$out/manifest.sha256" -
+          cp operator/manifest.pl "$out/verify.pl"
+          cd "$out"
+          printf 'Commit %s, architecture %s\n\n' "$GITHUB_SHA" "$(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+          shasum -a 256 manifest.sha256 operator.tar.gz verify.pl >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: operator-${{ github.sha }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 14
