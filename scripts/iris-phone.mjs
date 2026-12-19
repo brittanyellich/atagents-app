@@ -34,6 +34,7 @@ export async function irisPhone({ did, privateKey, send = fetch, onEnded }) {
   let tokens,
     expires,
     rotating,
+    closing = false,
     ended = false;
   function end() {
     if (!ended) {
@@ -76,8 +77,34 @@ export async function irisPhone({ did, privateKey, send = fetch, onEnded }) {
   return {
     link: origin + "/oauth/iris#" + id,
     async collect() {
-      if (ended || tokens) throw Error("Request unavailable");
+      if (ended || closing || tokens) throw Error("Request unavailable");
       save(await post("/oauth/iris/collect", { id, verifier }));
+    },
+    // Explicit shutdown of this one Chat family. Upstream PDS consent
+    // remains a separate account-page control.
+    async close() {
+      if (ended || closing) return false;
+      closing = true;
+      await rotating?.catch(() => {});
+      ended = true;
+      const token = tokens?.refresh_token;
+      tokens = undefined;
+      if (!token) return false;
+      try {
+        const response = await send(origin + "/revoke", {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(6000),
+          body: new URLSearchParams({
+            client_id: "iris:" + id,
+            token,
+            token_type_hint: "refresh_token",
+          }),
+        });
+        return response.ok;
+      } catch {
+        return false;
+      }
     },
     async fetch(url, init = {}) {
       const dest = new URL(url);
@@ -87,6 +114,7 @@ export async function irisPhone({ did, privateKey, send = fetch, onEnded }) {
         dest.password ||
         !["/mcp", "/mcp/events"].includes(dest.pathname) ||
         ended ||
+        closing ||
         !tokens
       )
         throw Error("Iris connection unavailable");
@@ -94,6 +122,7 @@ export async function irisPhone({ did, privateKey, send = fetch, onEnded }) {
         await (rotating ??= renew().finally(() => {
           rotating = undefined;
         }));
+      if (ended || closing) throw Error("Iris connection unavailable");
       const headers = new Headers(init.headers);
       headers.set("Authorization", "Bearer " + tokens.access_token);
       const r = await send(dest, { ...init, headers, redirect: "error" });
