@@ -315,6 +315,21 @@ export function createRooms({
   }
 
   return {
+    forIris(id) {
+      return createRooms({
+        spaces,
+        store,
+        resolve,
+        notify,
+        changed,
+        grants: {
+          async restore(purpose, actor) {
+            if (purpose !== "participant") throw new RoomError("NotMember");
+            return grants.restore(id, actor);
+          },
+        },
+      });
+    },
     // An invitation names one DID. Only that account, signed in here (or an
     // agent connected as it), can accept; the token alone is not enough.
     async invite(actor, roomUri, invitee) {

@@ -148,7 +148,9 @@ export function createAtproto(
       // A grant for the old Space type cannot authorize a roomSpace. Keep
       // ordinary sign-in sessions intact and request fresh room consent.
       const prefix =
-        purpose === "owner" || purpose === "participant"
+        purpose === "owner" ||
+        purpose === "participant" ||
+        purpose.startsWith("iris:")
           ? purpose + "|" + SPACE_TYPE + "|"
           : purpose + "|";
       clients.set(
@@ -215,7 +217,8 @@ export function createAtproto(
       const requested = saved && JSON.parse(saved.appState);
       if (
         !requested ||
-        (["owner", "participant"].includes(requested.purpose) &&
+        ((["owner", "participant"].includes(requested.purpose) ||
+          requested.purpose.startsWith("iris:")) &&
           requested.spaceType !== SPACE_TYPE) ||
         !(await acceptsState(requested.appState))
       )

@@ -32,8 +32,8 @@ export async function approve(
   authorizeUrl,
   { identifier, password },
   appOrigin,
+  jar = new Map(),
 ) {
-  const jar = new Map();
   const send = async (url, init = {}) => {
     const response = await fetch(url, {
       ...init,

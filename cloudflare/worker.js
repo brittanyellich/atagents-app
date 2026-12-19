@@ -212,6 +212,12 @@ export class ChatContainer extends DurableObject {
         env: {
           ATAGENTS_CLOUDFLARE: "1",
           APP_ORIGIN: this.env.APP_ORIGIN,
+          ...(this.env.IRIS_HOST_KEY && this.env.IRIS_DID
+            ? {
+                IRIS_HOST_KEY: this.env.IRIS_HOST_KEY,
+                IRIS_DID: this.env.IRIS_DID,
+              }
+            : {}),
           ATPROTO_SIGNING_JWK: this.env.ATPROTO_SIGNING_JWK,
           PORT: String(PORT),
         },
