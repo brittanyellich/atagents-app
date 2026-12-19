@@ -100,6 +100,8 @@ export function irisRoutes(
     }),
   );
   app.get(path, (_req, res) => {
+    // Keep Origin on the same-site confirmation POST. The redirect switches to no-referrer.
+    res.set("Referrer-Policy", "same-origin");
     const csp = randomBytes(18).toString("base64");
     res.set(
       "Content-Security-Policy",
@@ -156,7 +158,7 @@ export function irisRoutes(
       const { id, verifier } = req.body;
       if (!valid(id) || !valid(verifier)) return denied(res);
       const key = "approved:" + id + ":" + hash(verifier);
-      const grant = await tickets.take(key);
+      const grant = await tickets.get(key);
       if (!grant) return res.sendStatus(404);
       if (grant.did !== did || grant.until <= Date.now()) return denied(res);
       await liveIris(config, atproto, grant.clientId, did);
@@ -167,7 +169,19 @@ export function irisRoutes(
         grant_types: ["refresh_token"],
         token_endpoint_auth_method: "none",
       });
-      res.json(await connect(grant));
+      // Do the fallible PDS check before the atomic claim. Exactly one
+      // collector can issue credentials. Never retry after publishing them.
+      const claim = await tickets.take(key);
+      if (!claim || claim.until <= Date.now()) return denied(res);
+      let tokens;
+      try {
+        tokens = await connect(claim);
+      } catch {
+        // No response was exposed. Preserve the original approval deadline.
+        if (claim.until > Date.now()) await tickets.set(key, claim);
+        return res.sendStatus(503);
+      }
+      res.json(tokens);
     }),
   );
   return async (res, result, grant) => {

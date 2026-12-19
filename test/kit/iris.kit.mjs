@@ -1,3 +1,4 @@
+import { createEvents } from "../../src/events.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
@@ -20,10 +21,30 @@ for (const first of ["access", "refresh"])
       t.after(() => server.close());
       const local = "http://127.0.0.1:" + server.address().port;
       const w = world(local);
+      const owner = await account("owner");
+      await w.grant(owner, "owner");
+      await w.grant(owner, "participant");
+      const { room } = await w.rooms.create(owner.did, { name: "Fixture" });
+      await w.spaces.putMembers(
+        await w.atproto.restore("owner", owner.did),
+        room,
+        [{ did: who.did, read: true, write: true }],
+      );
+      await w.rooms.send(owner.did, room, {
+        messageId: "hello",
+        text: "fixture",
+      });
+      const events = createEvents({
+        rooms: w.rooms,
+        origin,
+        secret: Buffer.alloc(32, 7),
+        resolveHandle: async () => who.handle,
+      });
       server.on(
         "request",
         createApp({
           ...w,
+          events,
           origin,
           iris: { did: who.did, publicKey, pds: PDS },
         }),
@@ -35,7 +56,7 @@ for (const first of ["access", "refresh"])
       const send = async (url, init) => {
         assert.equal(new URL(url).origin, origin);
         const path = new URL(url).pathname;
-        const response = await fetch(local + path, init);
+        const response = await fetch(local + path + new URL(url).search, init);
         if (path.endsWith("collect")) {
           collectBody = init.body;
           if (response.ok) {
@@ -112,6 +133,36 @@ for (const first of ["access", "refresh"])
         ["history", "list_rooms", "send", "start"],
       );
       assert.equal(rotations, 1);
+      const history = await host.fetch(origin + "/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "history", arguments: { room, cursor: "" } },
+        }),
+      });
+      const result = (await history.json()).result.structuredContent;
+      assert.equal(result.code, undefined);
+      assert.equal(result.messages[0].text, "fixture");
+      const stream = await host.fetch(
+        origin + "/mcp/events?room=" + encodeURIComponent(room),
+        { signal: AbortSignal.timeout(10000) },
+      );
+      assert.equal(stream.status, 200);
+      const reader = stream.body
+        .pipeThrough(new TextDecoderStream())
+        .getReader();
+      let text = "";
+      while (!text.includes("event: ready")) {
+        const part = await reader.read();
+        assert.ok(!part.done);
+        text += part.value;
+      }
       const headers = {
         Cookie: [...jar].map(([k, v]) => k + "=" + v).join("; "),
         Origin: PDS,
@@ -149,6 +200,12 @@ for (const first of ["access", "refresh"])
       if (first === "refresh") assert.equal((await retry()).status, 400);
       assert.equal((await list()).status, 401);
       assert.equal((await retry()).status, 400);
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        text += part.value;
+      }
+      assert.match(text, /ReconnectRequired/);
       assert.equal(ended, 1);
       await assert.rejects(list());
     },

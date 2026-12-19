@@ -1,4 +1,3 @@
-import { irisRoutes, irisId, liveIris } from "./iris.js";
 import { timingSafeEqual } from "node:crypto";
 import { serverInstructions } from "./agents.js";
 import express from "express";
@@ -18,6 +17,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { RoomError } from "./rooms.js";
+import { irisRoutes, irisId, liveIris } from "./iris.js";
 import { PARTICIPANT } from "./scopes.js";
 import { expiringStore, nonce } from "./store.js";
 
@@ -183,31 +183,38 @@ export function installMcp(
       throw new InvalidGrantError("Invalid or expired grant.");
     if (grant.family && !(await families.get(grant.family)))
       throw new InvalidGrantError("Connection revoked.");
+    if (from === refresh)
+      await checkPilot(grant.clientId, grant.did, grant.family);
     return grant;
   }
 
   async function connect(grant) {
     const family = nonce();
-    await families.set(family, { did: grant.did });
-    const known = await liveConnections(grant.did);
-    const name = (await clients.get(grant.clientId))?.client_name;
-    await connections.set(
-      grant.did,
-      [
-        ...known,
-        {
-          id: family,
-          client: typeof name === "string" ? name.slice(0, 100) : undefined,
-          createdAt: new Date().toISOString(),
-        },
-      ].slice(-20),
-    );
-    return issue({
-      did: grant.did,
-      clientId: grant.clientId,
-      family,
-      expires: Date.now() + GRANT_TTL,
-    });
+    try {
+      await families.set(family, { did: grant.did });
+      const known = await liveConnections(grant.did);
+      const name = (await clients.get(grant.clientId))?.client_name;
+      await connections.set(
+        grant.did,
+        [
+          ...known,
+          {
+            id: family,
+            client: typeof name === "string" ? name.slice(0, 100) : undefined,
+            createdAt: new Date().toISOString(),
+          },
+        ].slice(-20),
+      );
+      return await issue({
+        did: grant.did,
+        clientId: grant.clientId,
+        family,
+        expires: Date.now() + GRANT_TTL,
+      });
+    } catch (error) {
+      await families.del(family);
+      throw error;
+    }
   }
   const finishIris =
     iris &&
@@ -314,7 +321,6 @@ export function installMcp(
       const grant = await getGrant(refresh, token, client);
       if (grant.expires <= Date.now())
         throw new InvalidGrantError("Connection expired.");
-      await checkPilot(grant.clientId, grant.did, grant.family);
       if (!(await refresh.take(token)))
         throw new InvalidGrantError("Refresh token already used.");
       return issue(grant);

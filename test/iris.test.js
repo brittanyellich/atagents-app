@@ -15,6 +15,7 @@ async function setup(
   config = { did, publicKey, pds },
   redirect = pds + "/oauth/authorize",
 ) {
+  let outage = false;
   let state,
     purpose,
     subject = did,
@@ -38,7 +39,8 @@ async function setup(
           aud: pds,
           scope: PARTICIPANT,
         }),
-        fetchHandler: async () => Response.json({ did }),
+        fetchHandler: async () =>
+          outage ? new Response(null, { status: 503 }) : Response.json({ did }),
       };
     },
   };
@@ -73,6 +75,9 @@ async function setup(
     send,
     open,
     finish,
+    outage: (value) => {
+      outage = value;
+    },
     wrong: () => {
       subject = "did:plc:" + "b".repeat(24);
     },
@@ -84,13 +89,13 @@ test("no pilot endpoints without pins", async (t) => {
   assert.equal((await send("/oauth/iris")).status, 404);
 });
 test("only the signed host collects once. Link previews, forged proofs and callbacks cannot consume it", async (t) => {
-  const { start, send, open, finish, replay } = await setup(t);
+  const { start, send, open, finish, replay, outage } = await setup(t);
   await assert.rejects(start(generateKeyPairSync("ed25519").privateKey));
   const host = await start();
   const id = new URL(host.link).hash.slice(1);
   assert.equal((await replay()).status, 403);
   const page = await send(host.link);
-  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(page.headers.get("referrer-policy"), "same-origin");
   assert.ok(!(await page.text()).includes(id));
   assert.equal((await open(id, "https://other.example")).status, 403);
   const r = await open(id);
@@ -112,7 +117,11 @@ test("only the signed host collects once. Link previews, forged proofs and callb
     ).status,
     404,
   );
-  await host.collect();
+  outage(true);
+  await assert.rejects(host.collect());
+  outage(false);
+  const results = await Promise.allSettled([host.collect(), host.collect()]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   await assert.rejects(host.collect());
   await assert.rejects(host.fetch("https://other.example/mcp"));
 });
@@ -156,7 +165,8 @@ test("never use a wider grant or the wrong PDS for liveness", async () => {
           sub: did,
           ...change,
         }),
-        fetchHandler: async () => Response.json({ did }),
+        fetchHandler: async () =>
+          outage ? new Response(null, { status: 503 }) : Response.json({ did }),
       }),
     };
     await assert.rejects(liveIris({ did, pds }, atproto, "iris:sample", did));
