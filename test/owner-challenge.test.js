@@ -1,6 +1,10 @@
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  X509Certificate,
   createHash,
   createPublicKey,
   generateKeyPairSync,
@@ -15,6 +19,45 @@ import { expiringStore, nonce } from "../src/store.js";
 const sha = (x) => createHash("sha256").update(x).digest();
 const bytes = (x) => [...Buffer.from(x, "base64url")];
 const policy = "chat-participant-v1:list_rooms,start,history,send";
+function senderCert() {
+  const dir = mkdtempSync(tmpdir() + "/approval-cert-");
+  try {
+    const cfg = dir + "/fixture.cnf";
+    writeFileSync(
+      cfg,
+      "[req]\ndistinguished_name=dn\nx509_extensions=v3\n[dn]\n[v3]\nbasicConstraints=critical,CA:FALSE\n",
+    );
+    return execFileSync(
+      "openssl",
+      [
+        "req",
+        "-new",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "/dev/null",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=sender.example",
+        "-config",
+        cfg,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const receiptCertificate = senderCert();
+const receiptPin = sha(
+  new X509Certificate(receiptCertificate).publicKey.export({
+    type: "spki",
+    format: "der",
+  }),
+).toString("base64url");
 function fixture() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const owner = "did:plc:" + "a".repeat(24),
@@ -32,7 +75,8 @@ function fixture() {
     resource,
     redirect,
     publicKey,
-    receiptPin: nonce(),
+    receiptPin,
+    receiptCertificate,
   };
   const oauth = nonce(),
     session = nonce(),
@@ -260,7 +304,9 @@ test("wrong signature, wrong receipt key separation and swapped challenges fail 
   const receiptPin = sha(
     pins.publicKey.export({ type: "spki", format: "der" }),
   ).toString("base64url");
-  await assert.rejects(connect({ receiptPin }).begin(nonce(), nonce()));
+  assert.throws(() => connect({ receiptPin }));
+  assert.throws(() => connect({ receiptCertificate: senderCert() }));
+  assert.throws(() => connect({ receiptCertificate: undefined }));
 });
 
 test("failed redemption burns the ticket and wrong callback identity never activates", async () => {
@@ -289,7 +335,7 @@ test("failed redemption burns the ticket and wrong callback identity never activ
 });
 
 test("pickup keeps the original expiry even if proof arrives late", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 1700000000000 });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { chat, begin, host, state } = fixture();
   const packet = await begin();
   const signature = host.prove(packet);
