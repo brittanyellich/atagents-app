@@ -43,6 +43,24 @@ test("include files, effective policy, labels, Homebrew and lookup errors", () =
     command: (p) => (p.endsWith("find") ? "" : "PASSWD: ALL"),
   };
   inspect("alex", false, io);
+  const scan = (text) => inspect("alex", false, { ...io, read: () => text });
+  scan("root ALL=(ALL) ALL\n# %wheel ALL=(ALL) NOPASSWD: ALL");
+  scan("  # Defaults !authenticate\r\n#includedir /private/etc/sudoers.d");
+  inspect("alex", false, {
+    ...io,
+    entries: (p) => (p.endsWith("sudoers.d") ? ["sample"] : []),
+    read: (p) =>
+      p.endsWith("sample") ? "# NOPASSWD: ALL" : "root ALL=(ALL) ALL",
+  });
+  for (const active of [
+    "#include /other",
+    "#includedir /other",
+    "#123 ALL=(ALL) NOPASSWD: ALL",
+    "%wheel ALL=(ALL) NOPASSWD: ALL",
+    "# sample \\\nDefaults !authenticate",
+    "Defaults !authen\\\nticate",
+  ])
+    assert.throws(() => scan("root ALL=(ALL) ALL\n" + active));
   inspect("alex", false, {
     ...io,
     read: () => "@includedir /private/etc/sudoers.d",
