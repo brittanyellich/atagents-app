@@ -36,3 +36,9 @@ Authenticated transports, cleanup of withheld grants and live routing remain pre
 ## Receipt key separation
 
 Provision the sender's public self-signed leaf certificate on the host and in Chat alongside its independently reviewed SHA-256 SPKI digest (unpadded base64url here, lower-case hex in the receipt service). Use the same digest bytes for the PDS controller. Never copy the sender's private key. The approval key and RP key must each differ from this TLS key. Renew the leaf before expiry. A key change requires reviewing all three pins together. The certificate identifies the key to exclude from approval signing. The separate signed host challenge proves possession of the approval key.
+
+## Stop and recovery
+
+Stop blocks new dispatch. A previously issued Space credential can remain valid at the authority for up to 600 seconds with its in-memory key. Discard both on stop. A direct OAuth request must fail immediately after stop.
+
+An interrupted rotation may have spent its refresh token. After 60 seconds the next attempt removes the stale claim by conditional write and requires fresh owner consent. No automatic reconnect.
