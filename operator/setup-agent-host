@@ -35,8 +35,12 @@ trusted() {
   listing=$(ls -lde "$1")
   [ "$(printf '%s\n' "$listing" | wc -l)" -eq 1 ] || fail 'unexpected ACL'
 }
-for path in /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
-[ -x "$node" ] && [ -f "$entry" ] || fail 'missing release'
+for path in /Library /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
+# Walk every entry before running any release code. A traversal error is fatal.
+unsafe=$(find "$runtime" \( ! -user root -o -perm -020 -o -perm -002 -o -acl \
+  -o ! \( -type d -o -type f \) -o \( -type f -links +1 \) \) -print)
+[ -z "$unsafe" ] || fail 'unsafe release tree'
+[ -f "$node" ] && [ -x "$node" ] && [ -f "$entry" ] || fail 'missing release'
 for path in "$home" "$out" "$plist"; do
   [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'existing host artifact'
 done

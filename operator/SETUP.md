@@ -20,11 +20,11 @@ The owner must be a local administrator with an ordinary login UID.
    runtime at /Library/AgentHosts/bluehost for example agent blue. Supply
    the verified Node 24 executable as node and the reviewed application as
    release, with locked production dependencies prepared in isolation using
-   npm ci --omit=dev --ignore-scripts. No .git, secrets or workspace links.
+   npm ci --omit=dev --ignore-scripts --no-bin-links. No .git, secrets or workspace links.
    The full tree including parent directories must be root-owned, readable
-   and traversable by the host, with no external links, writable files for
+   and traversable by the host, with no symlinks or hard-linked files, writable files for
    other users or inherited write ACLs. Inspect recursively before executing
-   privileged code. The script checks critical paths only.
+   privileged code. The script also checks the runtime recursively and rejects ACLs.
 2. Preview as an ordinary user. After security approval, the owner runs the
    second command from that same verified release. Replace alex and blue.
    Enter a fresh unique host password only at the macOS account prompt.
