@@ -122,7 +122,9 @@ case "$public" in MCowBQYDK2VwAyEA*) ;; *) fail 'public key format';; esac
 [ "${#public}" = 59 ] || fail 'public key length'
 template=$runtime/release/operator/chat.atagents.iris.plist
 trusted "$template"
-tmp=$(mktemp /Library/LaunchDaemons/.agent-host.XXXXXXXX)
+# Stage under the root-only reservation. Cross-volume installs fail closed.
+tmp=$(mktemp "$runtime/provisioning/job.XXXXXXXX")
+trap 'unlink "$tmp"' EXIT
 sed -e 's|<key>RunAtLoad</key><true/>|<key>Disabled</key><true/><key>RunAtLoad</key><false/>|' -e "s|chat.atagents.iris|$label|g" -e "s|irishost|$host|g" \
   -e "s|/Library/IrisHost/node|$node|g" -e "s|$home/release|$runtime/release|g" \
   -e "s|<key>HOME</key>|<key>AGENT_HOST_OWNER</key><string>$owner</string><key>HOME</key>|" "$template" > "$tmp"
@@ -136,5 +138,4 @@ check_plist
 chown root:wheel "$tmp"
 chmod 644 "$tmp"
 ln "$tmp" "$plist"
-unlink "$tmp"
 printf '%s\n' "$public"
