@@ -1,6 +1,6 @@
 // Internal protocol only. No HTTP mount. The authenticated PDS adapter owns
 // the browser transaction, device binding and upstream credentials.
-import { createHash, verify } from "node:crypto";
+import { createHash, verify, X509Certificate } from "node:crypto";
 import { cloudStore } from "./cloud-store.js";
 import { participantDispatch } from "./participant-dispatch.js";
 import { participant, validateRpKey } from "./authority-lease.js";
@@ -117,6 +117,26 @@ export function checkChallenge(pins, { challenge, terms }, pickup, oauth) {
   return { digest: digest.toString("base64url"), until: t.expires };
 }
 
+// Operator supplies the exact public leaf used by the receipt sender and
+// a separately provisioned SPKI pin. Neither comes from the challenge.
+export function verifyReceiptPin({
+  receiptCertificate,
+  receiptPin,
+  publicKey,
+}) {
+  const leaf = new X509Certificate(receiptCertificate);
+  const spki = leaf.publicKey.export({ type: "spki", format: "der" });
+  requireValid(
+    !leaf.ca &&
+      leaf.subject === leaf.issuer &&
+      leaf.verify(leaf.publicKey) &&
+      leaf.validFromDate.getTime() <= Date.now() &&
+      Date.now() < leaf.validToDate.getTime() &&
+      sha(spki).toString("base64url") === receiptPin &&
+      !leaf.publicKey.equals(publicKey),
+  );
+}
+
 export function ownerChallenge({
   pins,
   store,
@@ -126,6 +146,7 @@ export function ownerChallenge({
   spaces,
   changed,
 }) {
+  verifyReceiptPin(pins);
   validateRpKey(pins);
   const dispatch = participantDispatch({
     agent: pins.agent,
@@ -167,6 +188,7 @@ export function ownerChallenge({
   return {
     // Only the authenticated owner adapter can initiate a PDS request.
     async begin(pickup, oauth) {
+      verifyReceiptPin(config);
       requireValid(valid(pickup) && valid(oauth));
       const { challenge, terms } = await pds.start({ pickup, oauth });
       const packet = { challenge, terms };
@@ -213,6 +235,7 @@ export function ownerChallenge({
       });
     },
     async collect(id, verifier) {
+      verifyReceiptPin(config);
       requireValid(valid(id) && valid(verifier));
       const pickup = sha(Buffer.from(verifier, "base64url")).toString(
         "base64url",

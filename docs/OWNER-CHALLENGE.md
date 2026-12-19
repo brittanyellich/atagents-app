@@ -32,3 +32,7 @@ The private dispatcher calls the authenticated PDS adapter on every operation, e
 Each invocation uses fresh room admission. Listing checks every candidate, including remembered rooms. Start only opens an existing membership. Each Spaces call, room cache write and change notification checks the lease first. An accepted effect cannot be rolled back by a later stop. This path supports bounded operations only. Future streams need a fresh check on each delivery and immediate disconnect on abort.
 
 Authenticated transports, cleanup of withheld grants and live routing remain prerequisites. The dispatcher tests use synthetic adapters.
+
+## Receipt key separation
+
+Provision the sender's public self-signed leaf certificate on the host and in Chat alongside its independently reviewed SHA-256 SPKI digest (unpadded base64url here, lower-case hex in the receipt service). Use the same digest bytes for the PDS controller. Never copy the sender's private key. The approval key and RP key must each differ from this TLS key. Renew the leaf before expiry. A key change requires reviewing all three pins together. The certificate identifies the key to exclude from approval signing. The separate signed host challenge proves possession of the approval key.
