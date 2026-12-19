@@ -28,6 +28,8 @@ fi
 [ "${SUDO_USER:-}" = "$owner" ] && [ "$(id -un "$owner")" = "$owner" ] || fail 'wrong owner'
 [ "$(id -u "$owner")" -ge 501 ] || fail 'system owner'
 [ "$(dscl . -read "/Users/$owner" UniqueID)" = "UniqueID: $(id -u "$owner")" ] || fail 'local owner required'
+owner_admin=$(dseditgroup -o checkmember -m "$owner" admin) || fail 'owner admin lookup'
+case "$owner_admin" in "yes $owner is a member of admin"*) ;; *) fail 'owner must be a local administrator';; esac
 trusted() {
   [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] || fail 'unsafe runtime owner'
   mode=$(stat -f %Lp "$1")
