@@ -85,8 +85,20 @@ export async function connectAgent(origin, handle, approve) {
   );
   const call = async (name, args = {}) =>
     (await client.callTool({ name, arguments: args })).structuredContent;
+  // A raw MCP request with the same bearer token, outside the SDK client.
+  const raw = (body) =>
+    fetch(new URL("/mcp", origin), {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + access_token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify(body),
+    });
   return {
     call,
+    raw,
     getToken: async () => access_token,
     close: () => client.close(),
   };
