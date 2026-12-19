@@ -81,6 +81,21 @@ Render `agent-host.plist.in` privately with the verified account, home,
 owner, unique launch label, protected Node executable and release directory.
 For this adapter the executable and release reside under the single-host
 runtime. Never reuse a provisioned release for this adapter.
+Validate the rendered file outside the launch directory before installation.
+Set JOB to the absolute path of the reviewed render. Stop on any error.
+
+```sh
+(
+  set -eu
+  : "${JOB:?Set JOB to the rendered plist}"
+  /usr/bin/plutil -lint "$JOB"
+  disabled=$(/usr/bin/plutil -extract Disabled raw -expect bool "$JOB")
+  run=$(/usr/bin/plutil -extract RunAtLoad raw -expect bool "$JOB")
+  test "$disabled" = true
+  test "$run" = false
+)
+```
+
 Review the rendered service definition before installation. Confirm the
 account, protected executable and private logs. Start disabled. Activation
 requires separate authorization. The daemon waits on a private socket.
