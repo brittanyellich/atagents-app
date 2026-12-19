@@ -577,3 +577,16 @@ test("sends and membership changes are announced to the room", async () => {
     [ROOM_B, { change: "removed", did: AGENT }],
   ]);
 });
+
+test("participant start cannot create a room or join a missing membership", async () => {
+  const { rooms, calls, members } = setup();
+  const absent = ROOM_A + "missing";
+  for (const uri of [ROOM_B, absent])
+    await assert.rejects(rooms.open(AGENT, uri), { code: "NotMember" });
+  assert.deepEqual(calls, [
+    ["authorize", AGENT, ROOM_B],
+    ["authorize", AGENT, absent],
+  ]);
+  assert.equal(members.has(absent), false);
+  assert.equal(members.get(ROOM_B).has(AGENT), false);
+});
