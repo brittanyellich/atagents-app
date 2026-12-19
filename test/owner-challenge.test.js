@@ -133,6 +133,7 @@ function fixture() {
     ownerChallenge({
       pins: { ...pins, rpKey: rp.publicKey, ...overrides },
       store: () => store,
+      tickets: store,
       pds,
       authority: {
         attest: (challenge) =>

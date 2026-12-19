@@ -1,6 +1,7 @@
 // Internal protocol only. No HTTP mount. The authenticated PDS adapter owns
 // the browser transaction, device binding and upstream credentials.
 import { createHash, verify } from "node:crypto";
+import { cloudStore } from "./cloud-store.js";
 import { participantDispatch } from "./participant-dispatch.js";
 import { participant, validateRpKey } from "./authority-lease.js";
 import { nonce } from "./store.js";
@@ -119,6 +120,7 @@ export function checkChallenge(pins, { challenge, terms }, pickup, oauth) {
 export function ownerChallenge({
   pins,
   store,
+  tickets = cloudStore("pending", 300000),
   pds,
   authority,
   spaces,
@@ -132,7 +134,7 @@ export function ownerChallenge({
     store,
     changed,
   });
-  const tickets = store("pending", 300000);
+
   const config = Object.freeze({ ...pins });
   const {
     owner,
