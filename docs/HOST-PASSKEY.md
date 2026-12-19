@@ -44,11 +44,15 @@ checks. No shared bearer token or refresh token crosses this boundary.
    an optional generic push hint. Open the bookmarked approval site on the
    phone. Authenticate the owner to view only their requests. Show the
    verified agent, host, target, permissions, duration and requested action.
-   Require the matching Chat approval to have succeeded before confirmation.
+   Require a signed, short-lived Chat completion receipt over the transaction
+   hash, host key, agent DID and approved scopes. Verify against a pinned
+   Chat key before moving pending to confirmable. Bind its digest into the
+   assertion challenge and signed decision. This requires a new Chat API.
    No OAuth URL, code or capability in notifications. Refuse framing, third
    party scripts, cross-origin submissions and cached pages.
 3. On explicit Approve, use a maintained WebAuthn library with challenge
-   SHA-256 of the canonical signed request bytes including the random nonce.
+   SHA-256 of a canonical tuple of signed request and completion receipt
+   digest, including the random nonce.
    Verify the exact challenge, webauthn.get type, HTTPS origin, RP ID hash,
    absence of cross-origin embedding, signature, user presence, verification,
    allowed credential and owner binding including user handle when present.
@@ -61,7 +65,10 @@ checks. No shared bearer token or refresh token crosses this boundary.
    delivery return the same decision only to that host. A denial cancels.
 5. The host checks the pinned service signature, complete local request,
    fresh revocation state and current permissions. Atomically consume before
-   single-use pickup. A crash after consumption requires a fresh request.
+   single-use pickup. At pickup Chat must synchronously redeem the decision
+   at the service in a transaction serialized with epoch changes. Fail closed
+   if unreachable. A later revocation invalidates even a just-issued session
+   and blocks subsequent use via an online epoch check. A crash after consumption requires a fresh request.
    On expiry, disconnect without verification, ambiguous pickup, revocation
    or mismatch, stop and revoke any acquired Chat grant. Never fall back to
    Enter for a passkey-required request. Never automatically replay consent.
@@ -86,7 +93,8 @@ Before rollout test two unrelated owners, two agents per owner, swapped
 requests, changed room or scope, stale policy, simultaneous approvals,
 replayed assertions, hostile origins, revoked devices, offline host, process
 restart, lost responses and log scrubbing. Require Hugo and owner sign-off.
-Decide whether synced passkeys are acceptable or device-bound authenticators
-are mandatory. Backup flags and signature counters alone cannot establish
+Initially reject backup-eligible credentials and require an enrolled
+device-bound authenticator. Confirm phone support before rollout. Allowing
+synced passkeys requires a separate owner decision. Backup flags and signature counters alone cannot establish
 which physical phone approved. Decide who operates the RP and how each
 coworker verifies its origin and recovery path before enrollment.
