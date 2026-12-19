@@ -59,12 +59,12 @@ export function inspect(
       fail();
   }
   if (pilot) {
-    if (import.meta.filename !== "/Library/IrisHost/preflight.mjs") fail();
-    trust("/Library/IrisHost", true);
+    if (import.meta.filename !== "/Library/AgentOperator/preflight.mjs") fail();
+    trust("/Library/AgentOperator", true);
     trust(import.meta.filename);
-    trust("/Library/IrisHost/owner");
+    trust("/Library/AgentOperator/owner");
     if (
-      io.read("/Library/IrisHost/owner") !==
+      io.read("/Library/AgentOperator/owner") !==
       owner + ":" + io.command("/usr/bin/id", ["-u", owner]) + "\n"
     )
       fail();
