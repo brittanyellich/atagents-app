@@ -1,9 +1,8 @@
 # Per-agent macOS provisioning for review
 
-Do not run on the pilot. Keep the existing irishost account and its manual
-runbook. No rollout is authorized. This installer provisions local storage,
-an isolated sender user, an Ed25519 key and an **unloaded** LaunchDaemon. It does not connect Chat.
-The current transport and QR still target Iris. Provisioned releases reject
+Use only for new service accounts. The installer prepares isolated storage,
+a sender, an Ed25519 key and a disabled LaunchDaemon. It does not authorize
+an account. Provisioned releases reject
 daemon and approval commands until a separate per-owner transport, verified
 DID binding, pins and approval flow are reviewed. Never load this plist yet.
 
@@ -17,7 +16,7 @@ with a letter. An agent short name must be unique on this Mac across owners.
 The owner must be a local administrator with an ordinary login UID.
 
 1. Review and verify a release on a trusted device. Stage a separate sealed
-   runtime at /Library/AgentHosts/bluehost for example agent blue. Supply
+   runtime at `/Library/AgentHosts/<agent>host`. Supply
    the verified Node 24 executable as node and the reviewed application as
    release, with locked production dependencies prepared in isolation using
    npm ci --omit=dev --ignore-scripts --no-bin-links. No .git, secrets or workspace links.
@@ -26,14 +25,17 @@ The owner must be a local administrator with an ordinary login UID.
    other users or inherited write ACLs. Inspect recursively before executing
    privileged code. The script also checks the runtime recursively and rejects ACLs.
 2. Preview as an ordinary user. After security approval, the owner runs the
-   second command from that same verified release. Replace alex and blue.
+   second command from that same verified release. Replace both placeholders locally.
    Type a different long random password at each macOS account prompt for the host and sender.
    Do not store it anywhere. The host never logs in interactively. Never enter it in a shell argument.
 
 ```sh
-cd /Library/AgentHosts/bluehost/release/operator
-AGENT_HOST_PLAN_ONLY=1 /bin/sh ./setup-agent-host alex blue
-/usr/bin/sudo -k -- /bin/sh /Library/AgentHosts/bluehost/release/operator/setup-agent-host alex blue
+owner='<owner>'
+agent='<agent>'
+runtime="/Library/AgentHosts/${agent}host"
+cd "$runtime/release/operator"
+AGENT_HOST_PLAN_ONLY=1 /bin/sh ./setup-agent-host "$owner" "$agent"
+/usr/bin/sudo -k -- /bin/sh "$runtime/release/operator/setup-agent-host" "$owner" "$agent"
 ```
 
 3. Validate the hidden account, non-admin membership, home mode 0700,
@@ -54,9 +56,10 @@ automatically. Require explicit Disabled true and RunAtLoad false booleans.
 
 ## Evidence before first use
 
-Wait for owner approval to use the M1 before its final setup. Use throwaway
-accounts only, with no real Chat, PDS, pins or tailnet access. Record sanitized
-evidence on the PR. Erase All Content and Settings again before final use.
+Use a disposable test machine with synthetic accounts and no production
+connections. Store evidence privately. Publish only a code-level pass/fail
+summary. Check that an ACL on a binding or its parent blocks approval before
+QR display, and that a second run cannot replace an existing owner pin.
 
 - Capture member and nonmember dseditgroup output and exit codes, home
   creation and ownership, SecureToken exclusion and FileVault exclusion.
@@ -71,10 +74,10 @@ key recovery after interrupted setup and launchd permissions. Fixture tests
 exercise planning only. Initial provisioning and recovery stay Mac-only.
 
 The installer records the invoking owner’s verified sudo name and UID in
-`/Library/AgentHosts/<host>/owner` under the root-controlled runtime. An
+`/Library/AgentHosts/<agent>host/owner` under the root-controlled runtime. An
 existing pin blocks installation. This reserves the binding for a future
 transport. It does not enable generic approval. The local pilot still checks
-`/Library/IrisHost/owner` and rejects ACLs on that file or its parent before
+`/Library/AgentOperator/owner` and rejects ACLs on that file or its parent before
 calling the host runtime. Reinstall the reviewed helper before first use.
 
 The dedicated installer always runs preflight before reservation. Unreadable

@@ -13,19 +13,17 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { privatePath } from "./policy.mjs";
-import { requireOwner } from "./owner.mjs";
+import { requireOwner, readHost } from "./owner.mjs";
 import { terminal } from "./terminal.mjs";
 import { operate } from "./service.mjs";
 
 // A provisioned release is tied to its per-agent, root-owned location.
-// The original pilot keeps its original paths and confirmation gate.
+// The single-host adapter requires an explicit administrator binding.
 const provisioned = import.meta.filename.startsWith("/Library/AgentHosts/");
-const account = provisioned ? import.meta.filename.split("/")[3] : "irishost";
+const account = provisioned ? import.meta.filename.split("/")[3] : readHost();
 
 const home = "/Users/" + account,
-  out = provisioned
-    ? "/Library/AgentReceipts-" + account
-    : "/Library/IrisChatReceipts";
+  out = "/Library/AgentReceipts-" + account;
 const path = home + "/approval.sock";
 const keyfile = home + "/host.pem";
 const report = (event) => console.log(new Date().toISOString(), event);
@@ -84,7 +82,7 @@ async function main() {
   )
     throw Error();
   privatePath(home, true);
-  // Local provisioning grants no access to the Iris-only Chat transport.
+  // Local provisioning grants no access to the single-account Chat transport.
   if (provisioned && !["generate", "public"].includes(process.argv[2]))
     throw Error();
   switch (process.argv[2]) {
@@ -120,7 +118,7 @@ async function main() {
 }
 main().catch(() => {
   console.error(
-    "Iris host unavailable or cancelled. Check setup and Terminal size.",
+    "Agent host unavailable or cancelled. Check setup and Terminal size.",
   );
   process.exitCode = 1;
 });

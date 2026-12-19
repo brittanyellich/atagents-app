@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>@LABEL@</string>
+  <key>UserName</key><string>@ACCOUNT@</string>
+  <key>WorkingDirectory</key><string>@HOME@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NODE@</string>
+    <string>--disable-sigusr1</string>
+    <string>@RELEASE@/operator/main.mjs</string>
+    <string>daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENT_HOST_OWNER</key><string>@OWNER@</string>
+    <key>HOME</key><string>@HOME@</string>
+    <key>PATH</key><string>/usr/bin:/bin</string>
+  </dict>
+  <key>Umask</key><integer>63</integer>
+  <key>Disabled</key><true/>
+  <key>RunAtLoad</key><false/>
+  <key>ExitTimeOut</key><integer>35</integer>
+  <key>StandardOutPath</key><string>@HOME@/logs/service.log</string>
+  <key>StandardErrorPath</key><string>@HOME@/logs/errors.log</string>
+</dict>
+</plist>

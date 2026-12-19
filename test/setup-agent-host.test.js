@@ -108,3 +108,41 @@ test("a rejected render never reaches the launch directory", () => {
   assert.doesNotMatch(source, /mktemp .*LaunchDaemons/);
   assert.match(source.slice(render, check), /trap .*unlink.*EXIT/);
 });
+
+test("service template is disabled and renders only the selected identities", () => {
+  const template = readFileSync("operator/agent-host.plist.in", "utf8");
+  assert.match(template, /<key>Disabled<\/key><true\/>/);
+  assert.match(template, /<key>RunAtLoad<\/key><false\/>/);
+  const command = source.slice(
+    source.indexOf("sed -e "),
+    source.indexOf(' > "$tmp"', source.indexOf("sed -e ")),
+  );
+  for (const agent of ["first", "second"]) {
+    const host = agent + "host";
+    const result = spawnSync("/bin/sh", ["-c", command], {
+      encoding: "utf8",
+      env: {
+        PATH: "/usr/bin:/bin",
+        template: "operator/agent-host.plist.in",
+        host,
+        owner: "owner",
+        node: "/runtime/node",
+        home: "/homes/" + host,
+        runtime: "/runtime",
+        label: "job." + agent,
+      },
+    });
+    assert.equal(result.status, 0);
+    assert.doesNotMatch(result.stdout, /@[A-Z]+@/);
+    assert.ok(
+      result.stdout.includes(
+        "<key>UserName</key><string>" + host + "</string>",
+      ),
+    );
+    assert.ok(
+      result.stdout.includes(
+        "<string>/runtime/release/operator/main.mjs</string>",
+      ),
+    );
+  }
+});

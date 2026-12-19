@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkOwner } from "../operator/owner.mjs";
+import { checkOwner, parseHost, checkTerminal } from "../operator/owner.mjs";
 const dir = { uid: 0, mode: 0o755, isDirectory: () => true };
 const file = { uid: 0, mode: 0o644, nlink: 1, isFile: () => true };
 test("owner pins require both original sudo identities for each coworker", () => {
@@ -37,7 +37,14 @@ test("reject writable or substituted pins and service account", () => {
   ])
     assert.throws(() => checkOwner(dir, { ...file, ...diff }, ...args));
   assert.throws(() =>
-    checkOwner(dir, file, "irishost:502\n", "irishost", "502"),
+    checkOwner(
+      dir,
+      file,
+      "samplehost:9012\n",
+      "samplehost",
+      "9012",
+      "samplehost",
+    ),
   );
 });
 
@@ -47,24 +54,58 @@ test("root helper rejects ACLs and failed inspection before loading host code", 
   const src = readFileSync("operator/approve.sh", "utf8");
   const gate = src.slice(
     src.indexOf("check_pin_tree()"),
-    src.indexOf('[ -f "$pin" ]'),
+    src.indexOf("for file in"),
   );
-  assert.match(gate, /IrisHost "\$pin" -prune .* -acl/);
-  assert.ok(src.indexOf("check_pin_tree || exit 1") < src.indexOf("cd /Users"));
+  assert.match(gate, /"\$root" "\$pin" "\$binding" -prune .* -acl/);
+  assert.ok(
+    src.indexOf("check_pin_tree || exit 1") < src.indexOf('cd "$root"'),
+  );
   for (const [entry, rc, ok] of [
     ["", 0, true],
     ["", 1, false],
     ["/Library", 0, false],
-    ["/Library/IrisHost", 0, false],
-    ["/Library/IrisHost/owner", 0, false],
+    ["/Library/AgentOperator", 0, false],
+    ["/Library/AgentOperator/owner", 0, false],
+    ["/Library/AgentOperator/host", 0, false],
+    ["/Library/AgentOperator/release/nested", 0, false],
   ]) {
     const cmd =
-      'pin=/Library/IrisHost/owner; inspect(){ echo "$entry"; return "$rc"; }\n' +
-      gate.replace("/usr/bin/find", "inspect");
+      'pin=/Library/AgentOperator/owner; inspect(){ if [ "$entry" = /Library/AgentOperator/release/nested ] && [ "$1" = /Library ]; then return 0; fi; echo "$entry"; return "$rc"; }\n' +
+      gate.replaceAll("/usr/bin/find", "inspect");
     assert.equal(
       spawnSync("/bin/sh", ["-c", cmd], { env: { entry, rc: String(rc) } })
         .status === 0,
       ok,
     );
   }
+});
+
+test("require an explicit exact host binding", () => {
+  assert.equal(parseHost("samplehost\n"), "samplehost");
+  for (const raw of [
+    "",
+    "samplehost",
+    "../samplehost\n",
+    "samplehost\notherhost\n",
+    "other\n",
+  ])
+    assert.throws(() => parseHost(raw));
+});
+
+test("caller-provided identity cannot substitute a service-owned terminal", () => {
+  const owner = 10001,
+    service = 10002;
+  const tty = { isCharacterDevice: () => true, uid: owner, rdev: 7 };
+  checkTerminal([tty, tty, tty], owner, service);
+  for (const diff of [
+    { uid: service },
+    { uid: 0 },
+    { rdev: 8 },
+    { isCharacterDevice: () => false },
+  ]) {
+    assert.throws(() =>
+      checkTerminal([tty, { ...tty, ...diff }, tty], owner, service),
+    );
+  }
+  assert.throws(() => checkTerminal([tty, tty, tty], owner, owner));
 });
