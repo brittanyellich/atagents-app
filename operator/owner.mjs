@@ -55,8 +55,8 @@ export function requireOwner() {
     directory,
     file,
     readFileSync(path, "utf8"),
-    process.env.IRIS_OPERATOR,
-    process.env.IRIS_OPERATOR_UID,
+    process.env.AGENT_OPERATOR,
+    process.env.AGENT_OPERATOR_UID,
     readHost(),
   );
 }

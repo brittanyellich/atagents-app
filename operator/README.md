@@ -24,7 +24,7 @@ names, machine paths, memberships, pins and test evidence in private notes.
   SecureToken or disk unlock rights. Require a private 0700 home, private logs
   and mailbox. Never provision over an existing account or reuse a signing key
   from an agent workspace.
-- Stage a reviewed immutable release in the root-controlled AgentOperator
+- Stage a reviewed immutable release in the root-controlled `/Library/AgentOperator`
   runtime. Install a verified Node runtime, the release with locked runtime
   dependencies only, the approval helper as `approve`, and `preflight.mjs`.
   Prepare dependencies in an isolated build with `npm ci --omit=dev
@@ -72,6 +72,10 @@ values from authenticated sources.
   Verify group inheritance, sibling denial and atomic publication. Export
   opaque receipt references only. They convey no authorization.
 
+Render `agent-host.plist.in` privately with the verified account, home,
+owner, unique launch label, protected Node executable and release directory.
+For this adapter the executable and release reside under the single-host
+runtime. Never reuse a provisioned release for this adapter.
 Review the rendered service definition before installation. Confirm the
 account, protected executable and private logs. Start disabled. Activation
 requires separate authorization. The daemon waits on a private socket.

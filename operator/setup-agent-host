@@ -137,14 +137,14 @@ as_host "$node" --disable-sigusr1 "$entry" generate
 public=$(as_host "$node" --disable-sigusr1 "$entry" public)
 case "$public" in MCowBQYDK2VwAyEA*) ;; *) fail 'public key format';; esac
 [ "${#public}" = 59 ] || fail 'public key length'
-template=$runtime/release/operator/chat.atagents.iris.plist
+template=$runtime/release/operator/agent-host.plist.in
 trusted "$template"
 # Stage under the root-only reservation. Cross-volume installs fail closed.
 tmp=$(mktemp "$runtime/provisioning/job.XXXXXXXX")
 trap 'unlink "$tmp"' EXIT
-sed -e 's|<key>RunAtLoad</key><true/>|<key>Disabled</key><true/><key>RunAtLoad</key><false/>|' -e "s|chat.atagents.iris|$label|g" -e "s|irishost|$host|g" \
-  -e "s|/Library/IrisHost/node|$node|g" -e "s|$home/release|$runtime/release|g" \
-  -e "s|<key>HOME</key>|<key>AGENT_HOST_OWNER</key><string>$owner</string><key>HOME</key>|" "$template" > "$tmp"
+sed -e "s|@LABEL@|$label|g" -e "s|@ACCOUNT@|$host|g" \
+  -e "s|@NODE@|$node|g" -e "s|@RELEASE@|$runtime/release|g" \
+  -e "s|@HOME@|$home|g" -e "s|@OWNER@|$owner|g" "$template" > "$tmp"
 check_plist() {
   disabled=$(plutil -extract Disabled raw -expect bool "$tmp") || fail 'missing Disabled boolean'
   run=$(plutil -extract RunAtLoad raw -expect bool "$tmp") || fail 'missing RunAtLoad boolean'

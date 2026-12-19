@@ -21,5 +21,5 @@ account=$(/usr/bin/id -un)
 printf '%s\n' "$account" | /usr/bin/cmp -s - "$binding" || exit 1
 printf '%s\n' "$account" | LC_ALL=C /usr/bin/grep -Eq '^[a-z][a-z0-9]{0,23}host$' || exit 1
 cd "$root"
-exec /usr/bin/env -i HOME="/Users/$account" PATH=/usr/bin:/bin IRIS_OPERATOR="$SUDO_USER" IRIS_OPERATOR_UID="$SUDO_UID" \
+exec /usr/bin/env -i HOME="/Users/$account" PATH=/usr/bin:/bin AGENT_OPERATOR="$SUDO_USER" AGENT_OPERATOR_UID="$SUDO_UID" \
   "$root/node" --disable-sigusr1 "$root/release/operator/main.mjs" approve
