@@ -38,9 +38,11 @@ trusted() {
 for path in /Library /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
 # Walk every entry before running any release code. A traversal error is fatal.
 unsafe=$(find "$runtime" \( ! -user root -o -perm -020 -o -perm -002 -o -acl \
+  -o \( -type d ! -perm -005 \) -o \( -type f ! -perm -004 \) \
   -o ! \( -type d -o -type f \) -o \( -type f -links +1 \) \) -print)
 [ -z "$unsafe" ] || fail 'unsafe release tree'
-[ -f "$node" ] && [ -x "$node" ] && [ -f "$entry" ] || fail 'missing release'
+[ "$(find /Library/AgentHosts -prune -perm -005 -print)" = /Library/AgentHosts ] || fail 'unreachable runtime parent'
+[ -f "$node" ] && [ "$(find "$node" -perm -005 -print)" = "$node" ] && [ -f "$entry" ] || fail 'missing release'
 for path in "$home" "$out" "$plist"; do
   [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'existing host artifact'
 done
