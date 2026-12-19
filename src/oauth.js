@@ -261,18 +261,26 @@ export function createAtproto(
       try {
         const exact = boundStore(sessions, { id, agent, issuer, oauth });
         const session = await client(id, exact).restore(agent);
-        const live = async () => {
-          const { tokenSet } = await exact.get(agent);
+        // Do not disturb the SDK's CAS snapshot during concurrent calls.
+        // Access-token expiry can trigger a refresh of this exact grant.
+        const live = async (renew) => {
+          const inspect = () =>
+            boundStore(sessions, { id, agent, issuer, oauth }).get(agent);
+          let { tokenSet } = await inspect();
+          if (renew && Date.parse(tokenSet.expires_at) <= Date.now()) {
+            await session.getTokenInfo("auto");
+            ({ tokenSet } = await inspect());
+          }
           if (Date.parse(tokenSet.expires_at) <= Date.now()) throw Error();
         };
-        await live();
+        await live(true);
         return Object.freeze({
           did: agent,
           async fetchHandler(path, init) {
             try {
-              await live();
+              await live(true);
               const response = await session.fetchHandler(path, init);
-              await live();
+              await live(false);
               return response;
             } catch {
               throw Error("Participant connection unavailable");
