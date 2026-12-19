@@ -16,8 +16,15 @@ import { privatePath } from "./policy.mjs";
 import { terminal } from "./terminal.mjs";
 import { operate } from "./service.mjs";
 
-const home = "/Users/irishost",
-  out = "/Library/IrisChatReceipts";
+// A provisioned release is tied to its per-agent, root-owned location.
+// The original pilot keeps its original paths and confirmation gate.
+const provisioned = import.meta.filename.startsWith("/Library/AgentHosts/");
+const account = provisioned ? import.meta.filename.split("/")[3] : "irishost";
+const owner = provisioned ? process.env.AGENT_HOST_OWNER : "brittany";
+const home = "/Users/" + account,
+  out = provisioned
+    ? "/Library/AgentReceipts-" + account
+    : "/Library/IrisChatReceipts";
 const path = home + "/approval.sock";
 const keyfile = home + "/host.pem";
 const report = (event) => console.log(new Date().toISOString(), event);
@@ -67,12 +74,18 @@ async function main() {
   process.umask(0o077);
   if (
     process.platform !== "darwin" ||
-    userInfo().username !== "irishost" ||
+    userInfo().username !== account ||
+    !/^[a-z][a-z0-9]{0,23}host$/.test(account) ||
+    !owner ||
+    !/^[a-z][a-z0-9]{0,23}$/.test(owner) ||
     userInfo().homedir !== home ||
     process.argv.length !== 3
   )
     throw Error();
   privatePath(home, true);
+  // Local provisioning grants no access to the Iris-only Chat transport.
+  if (provisioned && !["generate", "public"].includes(process.argv[2]))
+    throw Error();
   switch (process.argv[2]) {
     case "generate": {
       const { privateKey } = generateKeyPairSync("ed25519");
@@ -96,7 +109,7 @@ async function main() {
     case "daemon":
       return daemon();
     case "approve":
-      if (process.env.IRIS_OPERATOR !== "brittany" || !(await terminal(path)))
+      if (process.env.IRIS_OPERATOR !== owner || !(await terminal(path)))
         throw Error();
       console.log("Connected. Close this Terminal window.");
       return;

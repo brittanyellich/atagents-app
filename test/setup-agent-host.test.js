@@ -1,0 +1,100 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+
+function plan(...args) {
+  return spawnSync("/bin/sh", ["operator/setup-agent-host", ...args], {
+    encoding: "utf8",
+    env: { AGENT_HOST_PLAN_ONLY: "1" },
+  });
+}
+test("separate user, release, plist and receipt directory per agent, group per owner", () => {
+  const a = plan("alex", "blue"),
+    b = plan("alex", "green"),
+    c = plan("sam", "blue");
+  for (const p of [a, b, c]) assert.equal(p.status, 0);
+  assert.deepEqual(a.stdout.trim().split("\n"), [
+    "alex",
+    "bluehost",
+    "alex-refs",
+    "/Users/bluehost",
+    "/Library/AgentReceipts-bluehost",
+    "/Library/LaunchDaemons/chat.atagents.bluehost.plist",
+    "/Library/AgentHosts/bluehost/release/operator/main.mjs",
+  ]);
+  assert.match(b.stdout, /alex-refs/);
+  assert.doesNotMatch(b.stdout, /bluehost/);
+  assert.match(c.stdout, /sam-refs/);
+});
+test("reject ambiguous identities, reserved accounts and command injection before provisioning", () => {
+  for (const name of [
+    "",
+    "root",
+    "daemon",
+    "-h",
+    "../bad",
+    "a\nb",
+    "a;b",
+    "a b",
+    "9x",
+    "a".repeat(25),
+  ]) {
+    assert.notEqual(plan(name, "blue").status, 0);
+    assert.notEqual(plan("alex", name).status, 0);
+  }
+  assert.notEqual(plan("bluehost", "blue").status, 0);
+});
+
+import { readFileSync } from "node:fs";
+const source = readFileSync("operator/setup-agent-host", "utf8");
+function fixture(name, env) {
+  const start = source.indexOf(name + "() {");
+  assert.ok(start > 0);
+  const body = source.slice(start, source.indexOf("\n}", start) + 2);
+  return spawnSync(
+    "/bin/sh",
+    [
+      "-c",
+      [
+        "set -eu",
+        "fail() { exit 1; }",
+        "host=bluehost",
+        "tmp=fixture",
+        'sysadminctl() { echo "$tokenStatus" >&2; }',
+        'dscl() { echo "GeneratedUID: 11111111-1111-1111-1111-111111111111"; }',
+        'fdesetup() { echo "$rows"; return "$rc"; }',
+        'plutil() { case "$2" in Disabled) echo "$d";; RunAtLoad) echo "$r";; *) exit 1;; esac; }',
+        body,
+        name,
+      ].join("\n"),
+    ],
+    { env: { PATH: "/usr/bin:/bin", rc: "0", ...env } },
+  ).status;
+}
+test("boot access requires explicit exclusion by name and UUID", () => {
+  const tokenStatus =
+    "2026 sysadminctl[12:34] Secure token is DISABLED for user bluehost";
+  const rows = "alex,22222222-2222-2222-2222-222222222222";
+  const check = (opts) =>
+    fixture("check_boot_access", { tokenStatus, rows, ...opts });
+  assert.equal(check({}), 0);
+  for (const opts of [
+    { rc: "1" },
+    { rows: "" },
+    { rows: "bad" },
+    { rows: rows.replace("alex", "BLUEHOST") },
+    { rows: rows.replaceAll("2", "1") },
+    { tokenStatus: "unknown" },
+    { tokenStatus: tokenStatus.replace("DISABLED", "ENABLED") },
+    { tokenStatus: tokenStatus + "2" },
+  ])
+    assert.notEqual(check(opts), 0);
+});
+test("template drift cannot install a job without both safe flags", () => {
+  for (const d of ["true", "false", ""])
+    for (const r of ["true", "false", ""])
+      assert.equal(
+        fixture("check_plist", { d, r }) === 0,
+        d === "true" && r === "false",
+      );
+});
