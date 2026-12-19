@@ -18,7 +18,7 @@ reach. The receiving device must never also hold the management tag.
   belongs to `<agent>-sendrefs`. Use its GID in the host receipt policy.
   The sender reads /Library/AgentReceipts-<agent>host. It has no access
   to the host mailbox, OAuth tokens, host signing key or approval socket.
-- On the workstation provision a separate hidden standard `<agent>recv`
+- On the workstation use the collector installer below for a hidden standard `<agent>recv`
   user per collector with no interactive shell, admin, SecureToken or
   FileVault unlock. Verify as for the sender. Never run as the owner or
   an agent. Give it a 0700 home and its own 0750 directory at
@@ -28,6 +28,59 @@ reach. The receiving device must never also hold the management tag.
   Nothing in this queue grants access. Recheck Chat permissions on use.
 - Each pair needs a distinct port and rule. Use one policy per pair.
   Never multiplex recipients on one listener or reuse keys or queues.
+
+## Workstation collector provisioning
+
+Use the same sealed runtime and local administrator checks as
+[host setup](SETUP.md), substituting `<agent>recv` for the service account.
+Stage the reviewed release and node executable in that receiver’s runtime.
+Replace the placeholders before preview. Only after approval, run the
+second command from that trusted operator directory.
+
+```sh
+AGENT_HOST_PLAN_ONLY=1 /bin/sh ./setup-agent-host --collector '<owner>' '<agent>'
+/usr/bin/sudo -k -- /bin/sh ./setup-agent-host --collector '<owner>' '<agent>'
+```
+
+Enter a long random account password at the local prompt and do not retain
+it. The installer rejects existing accounts, checks non-admin status, no
+interactive shell, no SecureToken and no disk unlock by name or identifier.
+It verifies the private home, creates the owner-readable queue and exits.
+No host, sender, keys or service are started. The workstation may acknowledge
+tool warnings only from the receiver runtime. Unsafe sudo policy always
+blocks setup. Manually verify that the owner and receiver are separate and
+agents cannot access administrator credentials or capture input.
+
+Before each start and after account or disk-policy changes, run
+`setup-agent-host --verify-collector <owner> <agent>` under fresh local
+administrator authentication from the same reviewed release. Stop the
+collector before changing account policy. This read-only audit rechecks
+the pin, hidden state, admin exclusion, shell and boot access. At intake
+the unprivileged receiver rechecks identity, shell and group membership.
+Boot access verification remains an administrator check. Never grant the
+service elevated rights to inspect disk unlock policy.
+
+The workstation queue uses the local owner-only references group. The same
+group name on a dedicated host is reserved and validated for compatibility
+with local receipt tools. It has no access to sender outboxes and grants
+no cross-machine permissions. Do not add either service to that group.
+The runtime rejects extended ACLs or inspection errors on the configuration
+directory, account configuration, private files, outbox and queue.
+
+## Quarantine and resume
+
+If a malformed hint or a hint older than seven days blocks a sender, stop
+the sender and pause the writer before inspecting the affected outbox as
+the owner. Compare file metadata with the private ledger. Do not follow
+links or open a suspect file in an agent workspace. Move the suspect entry
+itself into an owner-only 0700 quarantine outside the watched directory on
+the same volume. Preserve its timestamp and record the reason privately.
+If the entry cannot be identified safely, keep delivery stopped. Reconcile
+missed work against the authorized source. Never reset timestamps or replay
+expired hints. After checking ownership, group and ACLs again, restart the
+same isolated sender using its reviewed service definition, then resume
+the writer. Confirm the private status returns to ready and a new test
+receipt arrives once. Leave the ledger intact and stop again on recurrence.
 
 ## Offline configuration for review
 

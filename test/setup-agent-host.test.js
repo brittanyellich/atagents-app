@@ -60,12 +60,14 @@ function fixture(name, env) {
       [
         "set -eu",
         "fail() { exit 1; }",
-        "host=bluehost",
+        "host=${account:-bluehost}",
         "tmp=fixture",
         'sysadminctl() { echo "$tokenStatus" >&2; }',
         'dscl() { echo "GeneratedUID: 11111111-1111-1111-1111-111111111111"; }',
         'fdesetup() { echo "$rows"; return "$rc"; }',
         'plutil() { case "$2" in Disabled) echo "$d";; RunAtLoad) echo "$r";; *) exit 1;; esac; }',
+        'dseditgroup() { echo "$membershipResult"; return "${lookup:-0}"; }',
+        'if [ -n "${shellResult:-}" ]; then dscl() { echo "$shellResult"; }; fi',
         body,
         name,
       ].join("\n"),
@@ -144,5 +146,68 @@ test("service template is disabled and renders only the selected identities", ()
         "<string>/runtime/release/operator/main.mjs</string>",
       ),
     );
+  }
+});
+test("collector plans select a distinct receiver and queue only", () => {
+  const result = plan("--collector", "sample", "blue");
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.stdout.trim().split("\n"), [
+    "sample",
+    "bluerecv",
+    "sample-refs",
+    "/Users/bluerecv",
+    "/Library/AgentQueue-bluerecv",
+    "/Library/AgentHosts/bluerecv/release/operator/receipt-service.mjs",
+  ]);
+  assert.notEqual(plan("--collector", "bluerecv", "blue").status, 0);
+  assert.notEqual(plan("--collector", "sample", "../bad").status, 0);
+});
+test("receiver requires explicit non-admin, disabled shell, no token or unlock", () => {
+  const account = "bluerecv";
+  const check = (opts) =>
+    fixture("check_account_restrictions", {
+      account,
+      membershipResult: "no bluerecv is NOT a member of admin",
+      shellResult: "UserShell: /usr/bin/false",
+      ...opts,
+    });
+  assert.equal(check({}), 0);
+  for (const diff of [
+    { membershipResult: "yes bluerecv is a member of admin" },
+    { lookup: "1" },
+    { shellResult: "UserShell: /bin/sh" },
+  ])
+    assert.notEqual(check(diff), 0);
+  const tokenStatus = "Secure token is DISABLED for user bluerecv",
+    rows = "sample,22222222-2222-2222-2222-222222222222";
+  const boot = (opts) =>
+    fixture("check_boot_access", { account, tokenStatus, rows, ...opts });
+  assert.equal(boot({}), 0);
+  assert.notEqual(
+    boot({ tokenStatus: tokenStatus.replace("DISABLED", "ENABLED") }),
+    0,
+  );
+  assert.notEqual(boot({ rows: rows.replace("sample", account) }), 0);
+});
+test("runtime permission checks cannot change the installation mode", () => {
+  const start = source.indexOf("trusted() ");
+  const end = source.indexOf("check_account_restrictions() {", start);
+  assert.ok(start >= 0 && end > start);
+  for (const mode of ["collector", "dedicated"]) {
+    const cmd = [
+      "set -eu",
+      "fail(){ exit 1; }",
+      'stat(){ case "$2" in %u) echo 0;; %Lp) echo 755;; *) exit 1;; esac; }',
+      "ls(){ echo fixture; }",
+      source.slice(start, end),
+      "trusted fixture",
+      'printf "%s" "$mode"',
+    ].join("\n");
+    const r = spawnSync("/bin/sh", ["-c", cmd], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", mode },
+    });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, mode);
   }
 });

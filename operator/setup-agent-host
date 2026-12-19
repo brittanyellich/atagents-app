@@ -8,19 +8,34 @@ valid() {
   case "$1" in ''|*[!a-z0-9]*|[0-9]*|root|daemon|nobody) return 1;; esac
   [ "${#1}" -le 24 ]
 }
+mode=dedicated
+audit=no
+if [ "${1:-}" = --verify-collector ]; then mode=collector; audit=yes; shift; fi
+if [ "$audit" = no ] && [ "${1:-}" = --collector ]; then mode=collector; shift; fi
 [ "$#" = 2 ] && valid "$1" && valid "$2" || fail 'expected owner and agent short names'
 owner=$1 agent=$2
 host=${agent}host group=${owner}-refs sender=${agent}send sendgroup=${agent}-sendrefs
 [ "$owner" != "$sender" ] && [ "$owner" != "$host" ] || fail 'owner collision'
+if [ "$mode" = collector ]; then
+  host=${agent}recv
+  [ "$owner" != "$host" ] || fail 'owner collision'
+  out=/Library/AgentQueue-$host
+else
+  out=/Library/AgentReceipts-$host
+fi
 home=/Users/$host
-out=/Library/AgentReceipts-$host
 label=chat.atagents.$host
 plist=/Library/LaunchDaemons/$label.plist
 runtime=/Library/AgentHosts/$host
 entry=$runtime/release/operator/main.mjs
+if [ "$mode" = collector ]; then entry=$runtime/release/operator/receipt-service.mjs; fi
 node=$runtime/node
 # Planning never invokes system tools or reads accounts.
 if [ "${AGENT_HOST_PLAN_ONLY:-}" = 1 ]; then
+  if [ "$mode" = collector ]; then
+    printf '%s\n' "$owner" "$host" "$group" "$home" "$out" "$entry"
+    exit 0
+  fi
   printf '%s\n' "$owner" "$host" "$group" "$home" "$out" "$plist" "$entry" "$sender" "$sendgroup"
   exit 0
 fi
@@ -31,13 +46,43 @@ fi
 [ "${SUDO_UID:-}" = "$(id -u "$owner")" ] || fail 'sudo UID mismatch'
 owner_admin=$(dseditgroup -o checkmember -m "$owner" admin) || fail 'owner admin lookup'
 case "$owner_admin" in "yes $owner is a member of admin"*) ;; *) fail 'owner must be a local administrator';; esac
-trusted() {
+trusted() (
   [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] || fail 'unsafe runtime owner'
   mode=$(stat -f %Lp "$1")
   [ "$((0$mode & 022))" = 0 ] || fail 'writable runtime'
   listing=$(ls -lde "$1")
   [ "$(printf '%s\n' "$listing" | wc -l)" -eq 1 ] || fail 'unexpected ACL'
+)
+check_account_restrictions() {
+membership=$(dseditgroup -o checkmember -m "$host" admin) || [ "$?" = 64 ] || fail 'admin lookup'
+case "$membership" in "no $host is NOT a member of admin"*) ;; *) fail 'admin exclusion';; esac
+[ "$(dscl . -read "/Users/$host" UserShell)" = 'UserShell: /usr/bin/false' ] || fail 'interactive shell'
 }
+check_boot_access() {
+  token=$(sysadminctl -secureTokenStatus "$host" 2>&1) || fail 'SecureToken lookup'
+  case "$token" in
+    *'
+'*) fail 'ambiguous SecureToken status';;
+    "Secure token is DISABLED for user $host"|*" sysadminctl["*"] Secure token is DISABLED for user $host") ;;
+    *) fail 'SecureToken exclusion unconfirmed';;
+  esac
+  guid=$(dscl . -read "/Users/$host" GeneratedUID) || fail 'host UUID lookup'
+  unlock=$(fdesetup list) || fail 'FileVault lookup'
+  printf '%s\n' "$unlock" | awk -F, -v host="$host" -v guid="$guid" '
+    function uuid(s) { return s ~ /^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$/ }
+    BEGIN { if (sub(/^GeneratedUID: /,"",guid)!=1 || !uuid(guid)) exit 1 }
+    NF!=2 || !$1 || !uuid($2) || tolower($1)==tolower(host) || tolower($2)==tolower(guid) { exit 1 }
+  ' || fail 'FileVault exclusion unconfirmed'
+}
+if [ "$audit" = yes ]; then
+  [ "$(id -un "$host")" = "$host" ] && [ "$(id -u "$host")" -ge 501 ] || fail 'missing receiver'
+  trusted "$runtime/owner"
+  printf '%s:%s\n' "$owner" "$SUDO_UID" | cmp -s - "$runtime/owner" || fail 'wrong owner pin'
+  [ "$(dscl . -read "/Users/$host" IsHidden)" = 'IsHidden: 1' ] || fail 'not hidden'
+  check_account_restrictions
+  check_boot_access
+  exit 0
+fi
 for path in /Library /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
 # Walk every entry before running any release code. A traversal error is fatal.
 unsafe=$(find "$runtime" \( ! -user root -o -perm -4000 -o -perm -2000 -o -perm -020 -o -perm -002 -o -acl \
@@ -50,7 +95,7 @@ for path in "$home" "$out" "$plist"; do
   [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'existing host artifact'
 done
 # Fixed mode. A pilot acknowledgement cannot relax dedicated setup.
-/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C "$node" --disable-sigusr1 "$runtime/release/operator/preflight.mjs" dedicated "$owner"
+/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C "$node" --disable-sigusr1 "$runtime/release/operator/preflight.mjs" "$mode" "$owner"
 # Atomic reservation. Leave on failure for manual inspection.
 mkdir "$runtime/provisioning"
 # Reserve the future per-host owner pin without enabling a transport.
@@ -59,10 +104,12 @@ chmod 644 "$runtime/owner"
 trusted "$runtime/owner"
 users=$(dscl . -list /Users)
 if printf '%s\n' "$users" | grep -ixq "$host" || id "$host" >/dev/null 2>&1; then fail 'existing host account'; fi
+if [ "$mode" = dedicated ]; then
 [ ! -e "/Users/$sender" ] && [ ! -L "/Users/$sender" ] || fail 'existing sender home'
 if printf '%s\n' "$users" | grep -ixq "$sender" || id "$sender" >/dev/null 2>&1; then fail 'existing sender'; fi
+fi
 groups=$(dscl . -list /Groups)
-if printf '%s\n' "$groups" | grep -ixq "$sendgroup"; then fail 'existing sender group'; fi
+if [ "$mode" = dedicated ] && printf '%s\n' "$groups" | grep -ixq "$sendgroup"; then fail 'existing sender group'; fi
 if ! printf '%s\n' "$groups" | grep -ixq "$group"; then
   dseditgroup -o create "$group"
   dseditgroup -o edit -a "$owner" -t user "$group"
@@ -95,28 +142,21 @@ dscl . -create "/Users/$host" IsHidden 1
 [ "$(dscl . -read "/Users/$host" IsHidden)" = 'IsHidden: 1' ] || fail 'not hidden'
 chmod -N "$home"
 chmod 700 "$home"
-membership=$(dseditgroup -o checkmember -m "$host" admin) || [ "$?" = 64 ] || fail 'admin lookup'
-case "$membership" in "no $host is NOT a member of admin"*) ;; *) fail 'admin exclusion';; esac
-check_boot_access() {
-  token=$(sysadminctl -secureTokenStatus "$host" 2>&1) || fail 'SecureToken lookup'
-  case "$token" in
-    *'
-'*) fail 'ambiguous SecureToken status';;
-    "Secure token is DISABLED for user $host"|*" sysadminctl["*"] Secure token is DISABLED for user $host") ;;
-    *) fail 'SecureToken exclusion unconfirmed';;
-  esac
-  guid=$(dscl . -read "/Users/$host" GeneratedUID) || fail 'host UUID lookup'
-  unlock=$(fdesetup list) || fail 'FileVault lookup'
-  printf '%s\n' "$unlock" | awk -F, -v host="$host" -v guid="$guid" '
-    function uuid(s) { return s ~ /^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$/ }
-    BEGIN { if (sub(/^GeneratedUID: /,"",guid)!=1 || !uuid(guid)) exit 1 }
-    NF!=2 || !$1 || !uuid($2) || tolower($1)==tolower(host) || tolower($2)==tolower(guid) { exit 1 }
-  ' || fail 'FileVault exclusion unconfirmed'
-}
+check_account_restrictions
 check_boot_access
-[ "$(dscl . -read "/Users/$host" UserShell)" = 'UserShell: /usr/bin/false' ] || fail 'interactive shell'
+[ "$(stat -f %Lp "$home")" = 700 ] || fail 'private home'
 )
 create_isolated_user "$host"
+if [ "$mode" = collector ]; then
+  check_group
+  mkdir "$out"
+  chown "$host:$gid" "$out"
+  chmod 750 "$out"
+  [ "$(stat -f '%u:%g:%Lp' "$out")" = "$(id -u "$host"):$gid:750" ] || fail 'collector queue ownership'
+  acl=$(find "$out" "$home" -prune -acl -print) || fail 'collector ACL lookup'
+  [ -z "$acl" ] || fail 'collector ACL'
+  exit 0
+fi
 create_isolated_user "$sender"
 check_group
 # Only the per-agent sender can read this host outbox.

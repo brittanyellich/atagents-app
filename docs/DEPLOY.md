@@ -6,10 +6,10 @@ Deploys are manual: **Actions › Deploy › Run workflow**. The workflow runs
 the tests, checks credentials and the signing key, deploys, and then checks
 `/health`, the OAuth client metadata, the public JWKS and MCP discovery.
 
-| Environment | Worker                  | Origin                                                      |
-| ----------- | ----------------------- | ----------------------------------------------------------- |
-| production  | `atagents-chat`         | `https://atagents.chat` (Workers Custom Domain)             |
-| staging     | `atagents-chat-staging` | `https://atagents-chat-staging.brittany-ellich.workers.dev` |
+| Environment | Worker                  | Origin                                                     |
+| ----------- | ----------------------- | ---------------------------------------------------------- |
+| production  | `atagents-chat`         | `https://atagents.chat` (Workers Custom Domain)            |
+| staging     | `atagents-chat-staging` | `https://<staging-worker>.<account-subdomain>.workers.dev` |
 
 Each environment is a separate Worker with its own container and Durable
 Objects, so sessions, grants and MCP connections never cross between them.
@@ -20,8 +20,7 @@ workflow targets production only; the staging config is kept but unused.
 
 1. **Plan.** Containers need Workers Paid on the account.
 2. **API token.** In the Cloudflare dashboard, go to My Profile › API Tokens ›
-   Create custom token. Account resources: include only _Brittany.ellich@outlook.com's
-   Account_.
+   Create custom token. Account resources: include only the intended account (`<account-email>`).
    - Account › Workers Scripts › Edit
    - Account › Containers › Edit
    - Account › Account Settings › Read
