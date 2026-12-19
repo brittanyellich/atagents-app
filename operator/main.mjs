@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { privatePath } from "./policy.mjs";
+import { requireOwner } from "./owner.mjs";
 import { terminal } from "./terminal.mjs";
 import { operate } from "./service.mjs";
 
@@ -20,7 +21,7 @@ import { operate } from "./service.mjs";
 // The original pilot keeps its original paths and confirmation gate.
 const provisioned = import.meta.filename.startsWith("/Library/AgentHosts/");
 const account = provisioned ? import.meta.filename.split("/")[3] : "irishost";
-const owner = provisioned ? process.env.AGENT_HOST_OWNER : "brittany";
+
 const home = "/Users/" + account,
   out = provisioned
     ? "/Library/AgentReceipts-" + account
@@ -76,8 +77,8 @@ async function main() {
     process.platform !== "darwin" ||
     userInfo().username !== account ||
     !/^[a-z][a-z0-9]{0,23}host$/.test(account) ||
-    !owner ||
-    !/^[a-z][a-z0-9]{0,23}$/.test(owner) ||
+    (provisioned &&
+      !/^[a-z][a-z0-9]{0,23}$/.test(process.env.AGENT_HOST_OWNER ?? "")) ||
     userInfo().homedir !== home ||
     process.argv.length !== 3
   )
@@ -109,8 +110,8 @@ async function main() {
     case "daemon":
       return daemon();
     case "approve":
-      if (process.env.IRIS_OPERATOR !== owner || !(await terminal(path)))
-        throw Error();
+      requireOwner();
+      if (!(await terminal(path))) throw Error();
       console.log("Connected. Close this Terminal window.");
       return;
     default:
