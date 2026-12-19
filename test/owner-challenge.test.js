@@ -109,11 +109,10 @@ function fixture() {
   };
   const connect = (overrides = {}) =>
     ownerChallenge({
-      pins: { ...pins, ...overrides },
+      pins: { ...pins, rpKey: rp.publicKey, ...overrides },
       store: () => store,
       pds,
       authority: {
-        publicKey: rp.publicKey,
         attest: (challenge) =>
           sign(null, Buffer.from(challenge), rp.privateKey).toString(
             "base64url",

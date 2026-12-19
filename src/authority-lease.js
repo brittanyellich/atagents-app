@@ -18,7 +18,8 @@ export async function participant({
   pins,
   dispatch,
 }) {
-  const { publicKey, attest } = authority ?? {};
+  const { attest } = authority ?? {};
+  const publicKey = pins.rpKey;
   requireLease(
     publicKey?.type === "public" &&
       publicKey.asymmetricKeyType === "ed25519" &&
@@ -116,9 +117,7 @@ export async function participant({
   return Object.freeze({
     close,
     async invoke(action, input) {
-      requireLease(
-        ["list_rooms", "start", "history", "send", "refresh"].includes(action),
-      );
+      requireLease(["list_rooms", "start", "history", "send"].includes(action));
       const lease = await acquire();
       const check = () => requireLease(live(lease));
       check();

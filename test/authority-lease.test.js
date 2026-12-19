@@ -19,9 +19,9 @@ function fixture(t) {
     pins: {
       publicKey: generateKeyPairSync("ed25519").publicKey,
       receiptPin: nonce(),
+      rpKey: rp.publicKey,
     },
     authority: {
-      publicKey: rp.publicKey,
       attest(body) {
         requests.push(body);
         return allow(body);
@@ -51,7 +51,7 @@ test("renewal is demand driven, serialized and bounded even during RP outage", a
   assert.ok(calls[0].signal.aborted);
   assert.throws(calls[0].check);
   assert.equal(requests.length, 1);
-  await Promise.all(["refresh", "history"].map((x) => cap.invoke(x)));
+  await Promise.all(["list_rooms", "history"].map((x) => cap.invoke(x)));
   assert.equal(requests.length, 2);
   assert.notEqual(requests[0], requests[1]);
   assert.ok(!requests[0].includes(options.session));
@@ -71,7 +71,7 @@ test("unreachable RP or replay cannot extend the window", async (t) => {
     const cap = await participant(options);
     tick(60000);
     await assert.rejects(cap.invoke("send"));
-    await assert.rejects(cap.invoke("refresh"));
+    await assert.rejects(cap.invoke("list_rooms"));
   }
   assert.equal(calls.length, 0);
 });
@@ -85,7 +85,11 @@ test("signature must cover every field including approval epoch and challenge", 
     };
     await assert.rejects(participant(options));
   }
-  options.pins.publicKey = options.authority.publicKey;
+  options.authority.attest = allow;
+  const original = options.pins.rpKey;
+  options.pins.rpKey = generateKeyPairSync("ed25519").publicKey;
+  await assert.rejects(participant(options));
+  options.pins.publicKey = options.pins.rpKey = original;
   options.authority.attest = allow;
   await assert.rejects(participant(options));
 });
@@ -100,7 +104,7 @@ test("delayed proof cannot restart the clock or release a late result", async (t
     return "late";
   };
   const cap = await participant(options);
-  for (const action of ["create", "join", "admin", "invite"])
+  for (const action of ["create", "join", "admin", "refresh", "invite"])
     await assert.rejects(cap.invoke(action));
   await assert.rejects(cap.invoke("history"));
   cap.close();

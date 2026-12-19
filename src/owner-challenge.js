@@ -138,6 +138,9 @@ export function ownerChallenge({ pins, store, pds, authority, dispatch }) {
       redirect,
       policy,
       receiptPin,
+      config.rpKey
+        .export({ type: "spki", format: "der" })
+        .toString("base64url"),
       publicKey.export({ type: "spki", format: "der" }).toString("base64url"),
     ]),
   ).toString("base64url");
