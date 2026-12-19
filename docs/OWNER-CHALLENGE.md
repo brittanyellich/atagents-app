@@ -10,3 +10,9 @@ This is a private adapter contract. There is no HTTP mount or automatic fallback
 6. A lost response or failed redemption requires a new approval. Do not retry pickup. The next integration must enforce the short authority lease before activating a participant session. Room access still requires membership. `start` opens an existing room only.
 
 No URLs, bodies, credentials, commitments or signatures belong in diagnostics. Reject unsigned browser callbacks and keep the verifier off the phone. The tests use a synthetic PDS adapter and disposable keys.
+
+### Interoperability checks
+
+The pilot accepts distinct PLC DIDs only. Keep the PDS, Chat and host clocks synchronized. A future creation time fails closed, and the first expiry ends the request. Production must supply the Durable Object store with atomic delete-and-return across isolates. The in-memory store is for isolated tests only.
+
+Keep `test/fixtures/chat-approval-v1.json` byte-identical to `tests/fixtures/chat-approval-v1.json` in vlpds. Its synthetic identities and fixed time exercise the real Rust serializers and the Chat verifier. When changing the wire format, review both fixtures together and run both test suites before activation.

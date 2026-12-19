@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  verify,
+} from "node:crypto";
 import { hostApproval } from "../scripts/owner-challenge.mjs";
-import { ownerChallenge } from "../src/owner-challenge.js";
+import fixtureBytes from "./fixtures/chat-approval-v1.json" with { type: "json" };
+import { checkChallenge, ownerChallenge } from "../src/owner-challenge.js";
 import { expiringStore, nonce } from "../src/store.js";
 
 const sha = (x) => createHash("sha256").update(x).digest();
@@ -217,4 +223,50 @@ test("pickup keeps the original expiry even if proof arrives late", async (t) =>
   state.approved = true;
   await assert.rejects(host.collect(chat.collect));
   assert.equal(state.calls, 0);
+});
+
+test("vlpds v1 approval bytes match the host commitment exactly", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1700000000000 });
+  const publicKey = createPublicKey({
+    key: Buffer.from(fixtureBytes.spki, "base64url"),
+    format: "der",
+    type: "spki",
+  });
+  const pins = {
+    publicKey,
+    owner: "did:plc:" + "a".repeat(24),
+    agent: "did:plc:" + "b".repeat(24),
+    issuer: "https://pds.example",
+    client: "https://chat.example/client",
+    resource: "https://chat.example/mcp",
+    redirect: "https://chat.example/callback",
+    receiptPin: Buffer.alloc(32, 6).toString("base64url"),
+  };
+  const check = (config) =>
+    checkChallenge(
+      config,
+      fixtureBytes,
+      Buffer.alloc(32, 2).toString("base64url"),
+      Buffer.alloc(32, 3).toString("base64url"),
+    );
+  const { digest, until } = check(pins);
+  assert.equal(
+    Buffer.from(digest, "base64url").toString("hex"),
+    fixtureBytes.digest,
+  );
+  assert.equal(until, 1700000300);
+  for (const redirect of [
+    null,
+    "not a URL",
+    {
+      toString() {
+        throw Error("unexpected conversion");
+      },
+    },
+  ])
+    assert.throws(() => check({ ...pins, redirect }), {
+      message: "Chat approval unavailable",
+    });
+  t.mock.timers.tick(300000);
+  assert.throws(() => check(pins));
 });

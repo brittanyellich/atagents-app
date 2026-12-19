@@ -63,13 +63,10 @@ export function checkChallenge(pins, { challenge, terms }, pickup, oauth) {
       ),
   );
   for (const url of [issuer, client, resource, redirect]) {
+    requireValid(typeof url === "string" && URL.canParse(url));
     const u = new URL(url);
     requireValid(
-      u.protocol === "https:" &&
-        !u.username &&
-        !u.password &&
-        !u.hash &&
-        typeof url === "string",
+      u.protocol === "https:" && !u.username && !u.password && !u.hash,
     );
   }
   requireValid(
