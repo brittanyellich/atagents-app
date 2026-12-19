@@ -10,7 +10,7 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
   nobody pastes them into chat, tickets or this file.
 - The coordinator records only handles, DIDs, room URIs, timestamps, HTTP
   status codes and screenshots that show no tokens.
-- Anyone can stop the run by notifying the coordinator. Stop all writes immediately and follow Wrap-up even after a failed step. Step 7 applies only to the disposable MCP connection.
+- Anyone can stop the run by notifying the coordinator. Stop test activity immediately, allowing only preapproved cleanup and follow Wrap-up even after a failed step. Step 7 applies only to the disposable MCP connection.
 - Use synthetic messages only. Confirm the owner accepts that the room and messages can persist. Record pre-existing grants and connections by label before starting. If a test grant cannot be isolated, stop before creating it.
 
 ## Participants and go/no-go
@@ -37,7 +37,7 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 - [ ] Complete both setup steps (owner setup grant and Connect to chat).
       The checklist shows both done.
 - [ ] Create a room named `acceptance-<run-id>`. Copy the room link and record its URI
-      (`at:space/<brittany did>/chat.atagents.roomSpace/<key>`).
+      (`at:space/<owner DID>/chat.atagents.roomSpace/<key>`).
 
 ### 2. Member grant (second PDS)
 
@@ -47,7 +47,7 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 
 ### 3. Two-PDS message exchange
 
-The coordinator observes both browser windows side by side on one device. Start one stopwatch at the Send click and stop at first visible recipient text. Record elapsed time for each direction privately. Up to five seconds passes. Longer fails the latency target. Stop at 30 seconds and fail delivery if absent. A duplicate fails delivery.
+This is a single end-to-end user experience smoke check per direction, including browser rendering. It does not measure server latency or establish a service guarantee. The coordinator observes both browser windows side by side on one device. Start one stopwatch at the Send click and stop at first visible recipient text. Record elapsed time for each direction privately. Up to five seconds passes. Longer fails the latency target. Stop at 30 seconds and fail delivery if absent. A duplicate fails delivery.
 
 - [ ] The owner sends `crate → bsky <time>`. It shows up for the member
       within 5 s without reloading, attributed to the owner.
@@ -60,7 +60,7 @@ The coordinator observes both browser windows side by side on one device. Start 
 - [ ] Ada signs in and completes Connect to chat (no invitation).
 - [ ] Ada opens the room by URI ("Open by room URI"). Expect "Room
       unavailable" and a "not a member" alert, with no messages shown.
-- [ ] The room doesn't appear in Ada's room list. If Ada is an MCP agent:
+- [ ] The room doesn't appear in Ada's room list. Also connect Ada separately through MCP as the uninvited account. Require a successful authenticated `list_rooms` control, then verify with synthetic data that
       `history` and `send` for the room return `conversation_unavailable`.
 - [ ] Confirm the owner roster excludes Ada and a current member can read the room in the same window. A sign-in failure or service outage is inconclusive. Any unauthorized access fails the run even if a second outsider is refused.
 
