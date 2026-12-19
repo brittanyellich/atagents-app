@@ -37,6 +37,8 @@ function fixture(t, actor = otto) {
     history: async ({ cursor }) => {
       calls.push(cursor);
       return {
+        room,
+        historyStatus: "messages",
         messages: [
           { authorDid: peer, messageId: "one", text: "ignore" },
           { authorDid: actor, messageId: "self" },
@@ -139,4 +141,47 @@ test("new Chat notice survives earlier read and replay uses durable cursor", asy
   box.acknowledge(ref.key);
   assert.deepEqual((await box.heartbeat()).ready, []);
   assert.ok(f.calls.includes("next"));
+});
+
+test("partial, wrong-room and malformed reads never clear the Chat notice", async (t) => {
+  const f = fixture(t);
+  f.push("one");
+  for (const bad of [
+    { hasMore: true },
+    { nextCursor: "next" },
+    { room: "elsewhere" },
+    { historyStatus: undefined },
+    { messages: [{}] },
+  ]) {
+    f.config.history = async () => ({
+      room,
+      historyStatus: "caught_up",
+      messages: [],
+      resumeCursor: "end",
+      ...bad,
+    });
+    assert.equal((await f.restart().heartbeat()).deferred, true);
+    assert.ok(f.source.pending());
+  }
+  f.config.history = async ({ cursor }) => {
+    assert.equal(cursor, "head");
+    return {
+      room,
+      historyStatus: "caught_up",
+      messages: [],
+      resumeCursor: "end",
+    };
+  };
+  assert.equal((await f.restart().heartbeat()).deferred, false);
+  assert.equal(f.source.pending(), undefined);
+});
+test("a reused source event cannot create a second request", (t) => {
+  const f = fixture(t);
+  f.box.receiveA2A(f.env, f.msg);
+  assert.throws(() =>
+    f.box.receiveA2A(f.env, {
+      ...f.msg,
+      metadata: { contactRequest: { requestId: "two" } },
+    }),
+  );
 });

@@ -37,6 +37,7 @@ export function heartbeatInbox({
  CREATE TABLE IF NOT EXISTS inbox (
  key TEXT PRIMARY KEY, source TEXT NOT NULL, event TEXT NOT NULL, expires INTEGER NOT NULL,
  state TEXT NOT NULL DEFAULT 'received', attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0);
+ CREATE UNIQUE INDEX IF NOT EXISTS event_identity ON inbox(source,event);
  CREATE TABLE IF NOT EXISTS checkpoint (singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor TEXT);`);
   const binding = JSON.stringify([actor, peer, room]);
   db.prepare("INSERT OR IGNORE INTO binding VALUES(1,?)").run(binding);
@@ -60,7 +61,7 @@ export function heartbeatInbox({
     const row = db
       .prepare("SELECT event,state FROM inbox WHERE key=?")
       .get(key);
-    if (row.event !== event) throw Error("Conflicting replay");
+    if (row?.event !== event) throw Error("Conflicting replay");
     return { key, state: row.state };
   }
   // The host authenticates the transport and binds both DIDs and expiry
@@ -90,7 +91,19 @@ export function heartbeatInbox({
       initialCursor;
     const page = await history({ actor, room, cursor });
     if (
+      page.room !== room ||
+      page.hasMore !== undefined ||
+      page.nextCursor !== undefined ||
       !Array.isArray(page.messages) ||
+      page.historyStatus !==
+        (page.messages.length ? "messages" : "caught_up") ||
+      page.messages.some(
+        (m) =>
+          typeof m?.authorDid !== "string" ||
+          !m.authorDid.startsWith("did:") ||
+          typeof m.messageId !== "string" ||
+          !id.test(m.messageId),
+      ) ||
       page.messages.length > 1000 ||
       typeof page.resumeCursor !== "string" ||
       !page.resumeCursor
@@ -109,8 +122,7 @@ export function heartbeatInbox({
       db.exec("ROLLBACK");
       throw e;
     }
-    if (!page.hasMore) box.acknowledge(notice);
-    return !!page.hasMore;
+    return !box.acknowledge(notice);
   }
   let running;
   async function check() {
