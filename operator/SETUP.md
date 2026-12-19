@@ -69,3 +69,10 @@ Test on that disposable Mac with two owners and two agents each, shared-group re
 for siblings, cross-owner denial, name collisions, ACLs, admin lookup failure,
 key recovery after interrupted setup and launchd permissions. Fixture tests
 exercise planning only. Initial provisioning and recovery stay Mac-only.
+
+The installer records the invoking owner’s verified sudo name and UID in
+`/Library/AgentHosts/<host>/owner` under the root-controlled runtime. An
+existing pin blocks installation. This reserves the binding for a future
+transport. It does not enable generic approval. The local pilot still checks
+`/Library/IrisHost/owner` and rejects ACLs on that file or its parent before
+calling the host runtime. Reinstall the reviewed helper before first use.

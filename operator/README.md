@@ -24,7 +24,7 @@ Brittany already created the hidden standard account **irishost**. Verify UID 50
 /usr/bin/dscl . -read /Users/irishost IsHidden
 /usr/bin/sudo /usr/sbin/dseditgroup -o create irisrefs
 /usr/bin/sudo /usr/sbin/dseditgroup -o edit -a irishost -t user irisrefs
-/usr/bin/sudo /usr/sbin/dseditgroup -o edit -a brittany -t user irisrefs
+/usr/bin/sudo /usr/sbin/dseditgroup -o edit -a "$(/usr/bin/id -un)" -t user irisrefs
 /usr/bin/dscl . -read /Groups/irisrefs PrimaryGroupID GroupMembership
 /usr/bin/sudo /usr/bin/install -d -o irishost -g irisrefs -m 0750 /Library/IrisChatReceipts
 /usr/bin/sudo /usr/bin/install -d -o irishost -g staff -m 0700 /Users/irishost/logs
@@ -87,6 +87,29 @@ as_iris_host /bin/sh -c 'umask 077 && set -C && cat > /Users/irishost/pins.json'
 ```
 
 ## Load and approve
+
+Pin the local owner once from the owner’s trusted, non-root Terminal.
+Check the printed short name and UID independently before running sudo.
+This pilot accepts lowercase short names starting with a letter, followed by
+up to 23 lowercase letters or digits. Verify /Library and /Library/IrisHost
+are root-controlled, with no writable ACLs. Stop on an existing pin. Changing
+owners requires an administrator review and a fresh enrollment. Never pass
+an owner argument to approve. Both the original sudo username and numeric
+UID must match the root-owned file before the QR can appear.
+
+```sh
+/usr/bin/id -un
+/usr/bin/id -u
+/usr/bin/sudo -k -- /bin/sh -c '
+  set -euC
+  umask 077
+  cd /Library/IrisHost
+  printf "%s:%s\n" "$SUDO_USER" "$SUDO_UID" > owner
+  /bin/chmod 0644 owner
+'
+/bin/ls -lde /Library/IrisHost /Library/IrisHost/owner
+/bin/cat /Library/IrisHost/owner
+```
 
 Review the plist and helper against the approved commit. They must be regular files. The job runs as irishost with the inspector signal disabled. Logs stay in /Users/irishost/logs. Never redirect the approval command, print the QR to a log, or paste it in Paseo.
 
