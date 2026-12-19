@@ -5,6 +5,11 @@ set -eu
   [ "$(/usr/bin/id -un)" = irishost ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exit 1
 # Reject the wrong caller before executing any code in the service home.
 pin=/Library/IrisHost/owner
+check_pin_tree() {
+  unsafe=$(/usr/bin/find /Library/IrisHost "$pin" -prune \( -acl -o -type l -o ! -user root -o -perm -020 -o -perm -002 \) -print) || return 1
+  [ -z "$unsafe" ]
+}
+check_pin_tree || exit 1
 [ -f "$pin" ] && [ ! -L "$pin" ] &&
   [ "$(/usr/bin/stat -f '%u:%Lp:%l' "$pin")" = 0:644:1 ] &&
   printf '%s:%s\n' "$SUDO_USER" "$SUDO_UID" | /usr/bin/cmp -s - "$pin" || exit 1
