@@ -45,7 +45,12 @@ either exists. Never accept values from a model or caller argument.
 Bind the owner and service to different identities. Inspect both files and
 their ancestors before every rollout. The helper compares both caller fields
 and the actual destination user before entering the runtime. The application
-independently verifies the host binding. There is no default host. Upgrades
+independently verifies the host binding and checks that all three streams
+refer to the same owner-controlled terminal device. A sudo configuration
+that substitutes a terminal owned by a different account fails closed.
+Test this before use. Never disable sudo protections to pass this check.
+The isolated service account itself must remain trusted. A process with
+access to its private signing key or socket can bypass the local client. There is no default host. Upgrades
 require installing the new runtime, pins, preflight, helper, disabled job and
 receipt directory together. Old layouts are not auto-discovered.
 

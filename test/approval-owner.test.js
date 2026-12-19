@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkOwner, parseHost } from "../operator/owner.mjs";
+import { checkOwner, parseHost, checkTerminal } from "../operator/owner.mjs";
 const dir = { uid: 0, mode: 0o755, isDirectory: () => true };
 const file = { uid: 0, mode: 0o644, nlink: 1, isFile: () => true };
 test("owner pins require both original sudo identities for each coworker", () => {
@@ -90,4 +90,22 @@ test("require an explicit exact host binding", () => {
     "other\n",
   ])
     assert.throws(() => parseHost(raw));
+});
+
+test("caller-provided identity cannot substitute a service-owned terminal", () => {
+  const owner = 10001,
+    service = 10002;
+  const tty = { isCharacterDevice: () => true, uid: owner, rdev: 7 };
+  checkTerminal([tty, tty, tty], owner, service);
+  for (const diff of [
+    { uid: service },
+    { uid: 0 },
+    { rdev: 8 },
+    { isCharacterDevice: () => false },
+  ]) {
+    assert.throws(() =>
+      checkTerminal([tty, { ...tty, ...diff }, tty], owner, service),
+    );
+  }
+  assert.throws(() => checkTerminal([tty, tty, tty], owner, owner));
 });
