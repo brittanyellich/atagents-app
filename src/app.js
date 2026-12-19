@@ -95,6 +95,7 @@ export function createApp({
   store = (_name, ttl) => expiringStore(ttl),
   identity,
   events,
+  iris,
 }) {
   const app = express();
   const secure = origin.startsWith("https:");
@@ -159,6 +160,7 @@ export function createApp({
           : res.status(400).json({ error: "InvalidToken" }),
     );
   }
+  if (iris) app.use("/oauth/iris", rateLimit(30, 60000));
   const mcp =
     rooms &&
     installMcp(app, {
@@ -167,6 +169,7 @@ export function createApp({
       rooms,
       store,
       events,
+      iris,
       onConnect: async (did) => {
         const binding = await identity?.agentOf(did);
         for (const { did: principal } of binding?.principals ?? []) {
@@ -264,6 +267,7 @@ export function createApp({
   });
 
   app.get("/oauth/callback", async (req, res) => {
+    res.set({ "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
     const binding = cookies(req).oauth;
     res.append("Set-Cookie", cookie("oauth", "", 0));
     try {

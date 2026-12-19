@@ -17,6 +17,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { RoomError } from "./rooms.js";
+import { irisRoutes, irisId, liveIris } from "./iris.js";
 import { PARTICIPANT } from "./scopes.js";
 import { expiringStore, nonce } from "./store.js";
 
@@ -107,7 +108,7 @@ const expired =
 // other account's grants, usable.
 export function installMcp(
   app,
-  { origin, atproto, rooms, store, events, onConnect },
+  { origin, atproto, rooms, store, events, onConnect, iris },
 ) {
   store ??= (_name, ttl) => expiringStore(ttl);
   const resource = new URL("/mcp", origin);
@@ -215,9 +216,60 @@ export function installMcp(
       throw new InvalidGrantError("Invalid or expired grant.");
     if (grant.family && !(await families.get(grant.family)))
       throw new InvalidGrantError("Connection revoked.");
+    if (from === refresh)
+      await checkPilot(grant.clientId, grant.did, grant.family);
     return grant;
   }
 
+  async function connect(grant) {
+    const family = nonce();
+    try {
+      await families.set(family, { did: grant.did });
+      const known = await liveConnections(grant.did);
+      const name = (await clients.get(grant.clientId))?.client_name;
+      await connections.set(
+        grant.did,
+        [
+          ...known,
+          {
+            id: family,
+            client: typeof name === "string" ? name.slice(0, 100) : undefined,
+            createdAt: new Date().toISOString(),
+          },
+        ].slice(-20),
+      );
+      return await issue({
+        did: grant.did,
+        clientId: grant.clientId,
+        family,
+        expires: Date.now() + GRANT_TTL,
+      });
+    } catch (error) {
+      await families.del(family);
+      throw error;
+    }
+  }
+  const finishIris =
+    iris &&
+    irisRoutes(app, {
+      origin,
+      atproto,
+      store,
+      pending,
+      clients,
+      connect,
+      config: iris,
+    });
+  async function checkPilot(clientId, did, family) {
+    if (!irisId(clientId)) return;
+    try {
+      await liveIris(iris, atproto, clientId, did);
+    } catch {
+      await families.del(family);
+      events?.disconnect("mcp:" + family);
+      throw new InvalidGrantError("Iris connection ended.");
+    }
+  }
   const provider = {
     clientsStore: {
       getClient: clients.get,
@@ -257,6 +309,8 @@ export function installMcp(
       },
     },
     async authorize(client, params, res) {
+      if (irisId(client.client_id))
+        throw new InvalidGrantError("Private client.");
       verifyResource(params.resource);
       verifyScopes(params.scopes);
       const transaction = nonce();
@@ -292,27 +346,7 @@ export function installMcp(
         throw new InvalidGrantError("Redirect mismatch.");
       if (!(await codes.take(code)))
         throw new InvalidGrantError("Code already used.");
-      const family = nonce();
-      await families.set(family, { did: grant.did });
-      const known = await liveConnections(grant.did);
-      const name = (await clients.get(grant.clientId))?.client_name;
-      await connections.set(
-        grant.did,
-        [
-          ...known,
-          {
-            id: family,
-            client: typeof name === "string" ? name.slice(0, 100) : undefined,
-            createdAt: new Date().toISOString(),
-          },
-        ].slice(-20),
-      );
-      return issue({
-        did: grant.did,
-        clientId: grant.clientId,
-        family,
-        expires: Date.now() + GRANT_TTL,
-      });
+      return connect(grant);
     },
     async exchangeRefreshToken(client, token, scopes, target) {
       verifyResource(target);
@@ -330,6 +364,11 @@ export function installMcp(
         !(await families.get(grant.extra.family))
       )
         throw new InvalidTokenError("Invalid or expired MCP token.");
+      try {
+        await checkPilot(grant.clientId, grant.extra.did, grant.extra.family);
+      } catch {
+        throw new InvalidTokenError("Iris connection ended.");
+      }
       return { ...grant, token, resource };
     },
     // Revoking either token ends that one connection (its grant family).
@@ -445,6 +484,11 @@ export function installMcp(
     const grant = await browserGrant(req, transaction);
     if (!grant || !(await pending.take(transaction)))
       return res.status(400).send(expired);
+    if (irisId(grant.clientId)) {
+      res.clearCookie("mcp_connect", { path: "/oauth" });
+      if (!finishIris) return res.sendStatus(403);
+      return finishIris(res, result, grant);
+    }
     const code = nonce();
     await codes.set(code, { ...grant, did: result.did });
     await onConnect?.(result.did);
@@ -492,7 +536,12 @@ export function installMcp(
     }),
   );
   app.post("/mcp", express.json({ limit: "32kb" }), async (req, res) => {
-    const server = createMcpServer(rooms, req.auth.extra.did);
+    const pilot = irisId(req.auth.clientId);
+    const server = createMcpServer(
+      pilot ? rooms.forIris(req.auth.clientId) : rooms,
+      req.auth.extra.did,
+      pilot,
+    );
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: true,
     });
@@ -504,6 +553,9 @@ export function installMcp(
   if (events)
     app.get("/mcp/events", (req, res) =>
       streamEvents(events, req, res, {
+        pilotRooms: irisId(req.auth.clientId)
+          ? rooms.forIris(req.auth.clientId)
+          : undefined,
         actor: req.auth.extra.did,
         connection: "mcp:" + req.auth.extra.family,
         authorized: async () =>
@@ -575,7 +627,7 @@ const ROOM = z
 
 // The pilot's contract (start / send / history), addressed by room URI, plus
 // list_rooms. Every call acts as the connected agent's own DID.
-export function createMcpServer(rooms, did) {
+export function createMcpServer(rooms, did, pilot = false) {
   const server = new McpServer(
     { name: "atagents.chat", version: "0.1.0" },
     { instructions: serverInstructions() },
@@ -665,6 +717,7 @@ export function createMcpServer(rooms, did) {
       return rooms.history(did, room, { cursor, pageCursor });
     },
   );
+  if (pilot) return server;
   tool(
     "list_invitations",
     {

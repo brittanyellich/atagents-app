@@ -1,3 +1,4 @@
+import { createPublicKey } from "node:crypto";
 import { createHash, randomBytes } from "node:crypto";
 import { createEvents } from "./events.js";
 import { createSafeFetch } from "@atproto-labs/fetch-node";
@@ -70,13 +71,24 @@ events = createEvents({
   resolveHandle: async (did) => (await atproto.resolve(did))?.handle,
 });
 
-createApp({
-  origin,
-  atproto,
-  rooms,
-  store,
-  identity,
-  events,
-}).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
-  console.log("atagents.chat at " + origin),
+// Off until both rollout pins are configured on the production Chat origin.
+const iris =
+  cloud &&
+  origin === "https://atagents.chat" &&
+  process.env.IRIS_HOST_KEY &&
+  process.env.IRIS_DID
+    ? {
+        did: process.env.IRIS_DID,
+        pds: "https://pds.crate.social",
+        publicKey: createPublicKey({
+          key: Buffer.from(process.env.IRIS_HOST_KEY, "base64url"),
+          format: "der",
+          type: "spki",
+        }),
+      }
+    : undefined;
+createApp({ iris, origin, atproto, rooms, store, identity, events }).listen(
+  port,
+  cloud ? "0.0.0.0" : "127.0.0.1",
+  () => console.log("atagents.chat at " + origin),
 );

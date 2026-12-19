@@ -144,7 +144,7 @@ export function createEvents({
         sub.dirty = false;
         let page;
         try {
-          page = await rooms.history(sub.actor, sub.room, {
+          page = await (sub.pilotRooms ?? rooms).history(sub.actor, sub.room, {
             cursor: sub.cursor ?? "",
           });
         } catch (error) {
@@ -279,6 +279,7 @@ export function createEvents({
       agent,
       all,
       connection,
+      pilotRooms,
       authorized,
       hints,
       send,
@@ -299,6 +300,7 @@ export function createEvents({
         agent: Boolean(agent),
         all: !agent || Boolean(all),
         connection,
+        pilotRooms,
         authorized,
         hints: Boolean(agent && hints),
         members: [],
@@ -334,7 +336,7 @@ export async function streamEvents(
   events,
   req,
   res,
-  { actor, agent, connection, authorized },
+  { actor, agent, connection, authorized, pilotRooms },
 ) {
   const query = req.query ?? {};
   res.writeHead(200, {
@@ -364,7 +366,15 @@ export async function streamEvents(
             JSON.stringify(data) +
             "\n\n",
         );
-  const keepalive = setInterval(() => {
+  let checking = false;
+  const keepalive = setInterval(async () => {
+    if (pilotRooms) {
+      if (checking) return;
+      checking = true;
+      const ok = await authorized().catch(() => false);
+      checking = false;
+      if (!ok || done) return close();
+    }
     if (res.write(": keepalive\n\n") === false) close();
   }, KEEPALIVE_MS);
   keepalive.unref?.();
@@ -393,6 +403,7 @@ export async function streamEvents(
       agent,
       all: flag(query.all),
       connection,
+      pilotRooms,
       authorized,
       hints: flag(query.hints),
       send,
