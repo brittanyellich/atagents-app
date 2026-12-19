@@ -1,0 +1,102 @@
+#!/bin/sh
+# Run only from a reviewed root-owned release, with a clean environment.
+set -eu
+umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+fail() { echo "Setup stopped: $1" >&2; exit 1; }
+valid() {
+  case "$1" in ''|*[!a-z0-9]*|[0-9]*|root|daemon|nobody) return 1;; esac
+  [ "${#1}" -le 24 ]
+}
+[ "$#" = 2 ] && valid "$1" && valid "$2" || fail 'expected owner and agent short names'
+owner=$1 agent=$2
+host=${agent}host group=${owner}-refs
+[ "$owner" != "$host" ] || fail 'owner collision'
+home=/Users/$host
+out=/Library/AgentReceipts-$host
+label=chat.atagents.$host
+plist=/Library/LaunchDaemons/$label.plist
+runtime=/Library/AgentHosts/$host
+entry=$runtime/release/operator/main.mjs
+node=$runtime/node
+# Planning never invokes system tools or reads accounts.
+if [ "${AGENT_HOST_PLAN_ONLY:-}" = 1 ]; then
+  printf '%s\n' "$owner" "$host" "$group" "$home" "$out" "$plist" "$entry"
+  exit 0
+fi
+[ "$(uname -s)" = Darwin ] && [ "$(id -u)" = 0 ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || fail 'local admin Terminal required'
+[ "${SUDO_USER:-}" = "$owner" ] && [ "$(id -un "$owner")" = "$owner" ] || fail 'wrong owner'
+[ "$(id -u "$owner")" -ge 501 ] || fail 'system owner'
+[ "$(dscl . -read "/Users/$owner" UniqueID)" = "UniqueID: $(id -u "$owner")" ] || fail 'local owner required'
+trusted() {
+  [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] || fail 'unsafe runtime owner'
+  mode=$(stat -f %Lp "$1")
+  [ "$((0$mode & 022))" = 0 ] || fail 'writable runtime'
+  listing=$(ls -lde "$1")
+  [ "$(printf '%s\n' "$listing" | wc -l)" -eq 1 ] || fail 'unexpected ACL'
+}
+for path in /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
+[ -x "$node" ] && [ -f "$entry" ] || fail 'missing release'
+for path in "$home" "$out" "$plist"; do
+  [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'existing host artifact'
+done
+# Atomic reservation. Leave on failure for manual inspection.
+mkdir "$runtime/provisioning"
+users=$(dscl . -list /Users)
+if printf '%s\n' "$users" | grep -ixq "$host" || id "$host" >/dev/null 2>&1; then fail 'existing host account'; fi
+groups=$(dscl . -list /Groups)
+if ! printf '%s\n' "$groups" | grep -ixq "$group"; then
+  dseditgroup -o create "$group"
+  dseditgroup -o edit -a "$owner" -t user "$group"
+fi
+# Host processes never join this group. macOS inherits the directory GID.
+check_group() {
+  members=$(dscl . -read "/Groups/$group" GroupMembership)
+  [ "$members" = "GroupMembership: $owner" ] || fail 'unexpected group members'
+  uuid=$(dscl . -read "/Users/$owner" GeneratedUID)
+  [ "$(dscl . -read "/Groups/$group" GroupMembers)" = "GroupMembers: ${uuid#GeneratedUID: }" ] || fail 'unexpected group UUIDs'
+  attrs=$(dscl . -read "/Groups/$group")
+  if printf '%s\n' "$attrs" | grep -q '^NestedGroups:'; then fail 'nested group'; fi
+  gid=$(dscl . -read "/Groups/$group" PrimaryGroupID)
+  gid=${gid#PrimaryGroupID: }
+  case "$gid" in ''|*[!0-9]*) fail 'invalid receipt gid';; esac
+  [ "$gid" -ge 501 ] || fail 'system group'
+  primary=$(dscl . -search /Users PrimaryGroupID "$gid")
+  [ -z "$primary" ] || fail 'primary group collision'
+}
+check_group
+# Password prompt on the local TTY only. Never pass a password as an argument.
+sysadminctl -addUser "$host" -home "$home" -shell /usr/bin/false -password - >&2
+[ "$(id -un "$host")" = "$host" ] && [ "$(id -u "$host")" -ge 501 ] || fail 'account creation'
+[ "$(dscl . -read "/Users/$host" NFSHomeDirectory)" = "NFSHomeDirectory: $home" ] || fail 'home mismatch'
+[ -d "$home" ] && [ ! -L "$home" ] && [ "$(stat -f %u "$home")" = "$(id -u "$host")" ] || fail 'home ownership'
+dscl . -create "/Users/$host" IsHidden 1
+[ "$(dscl . -read "/Users/$host" IsHidden)" = 'IsHidden: 1' ] || fail 'not hidden'
+chmod -N "$home"
+chmod 700 "$home"
+membership=$(dseditgroup -o checkmember -m "$host" admin) || [ "$?" = 64 ] || fail 'admin lookup'
+case "$membership" in "no $host is NOT a member of admin"*) ;; *) fail 'admin exclusion';; esac
+check_group
+mkdir "$out"
+chown "$host:$gid" "$out"
+chmod 750 "$out"
+as_host() {
+  sudo -n -H -u "$host" -- /usr/bin/env -i HOME="$home" PATH=/usr/bin:/bin AGENT_HOST_OWNER="$owner" "$@"
+}
+as_host /bin/mkdir -m 700 "$home/logs"
+as_host "$node" --disable-sigusr1 "$entry" generate
+public=$(as_host "$node" --disable-sigusr1 "$entry" public)
+case "$public" in MCowBQYDK2VwAyEA*) ;; *) fail 'public key format';; esac
+[ "${#public}" = 59 ] || fail 'public key length'
+template=$runtime/release/operator/chat.atagents.iris.plist
+trusted "$template"
+tmp=$(mktemp /Library/LaunchDaemons/.agent-host.XXXXXXXX)
+sed -e 's|<key>RunAtLoad</key><true/>|<key>Disabled</key><true/><key>RunAtLoad</key><false/>|' -e "s|chat.atagents.iris|$label|g" -e "s|irishost|$host|g" \
+  -e "s|/Library/IrisHost/node|$node|g" -e "s|$home/release|$runtime/release|g" \
+  -e "s|<key>HOME</key>|<key>AGENT_HOST_OWNER</key><string>$owner</string><key>HOME</key>|" "$template" > "$tmp"
+plutil -lint "$tmp" >&2
+chown root:wheel "$tmp"
+chmod 644 "$tmp"
+ln "$tmp" "$plist"
+unlink "$tmp"
+printf '%s\n' "$public"

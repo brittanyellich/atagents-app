@@ -1,0 +1,54 @@
+# Per-agent macOS provisioning for review
+
+Do not run on the pilot. Keep the existing irishost account and its manual
+runbook. No rollout is authorized. This installer provisions local storage,
+an Ed25519 key and an **unloaded** LaunchDaemon. It does not connect Chat.
+The current transport and QR still target Iris. Provisioned releases reject
+daemon and approval commands until a separate per-owner transport, verified
+DID binding, pins and approval flow are reviewed. Never load this plist yet.
+
+## Mac-only work
+
+Use the owner’s trusted, updated Mac with FileVault and a fresh local admin
+Terminal. Verify there is no agent access to admin credentials, sudo tickets,
+Accessibility, input capture or password stores. Do not grant passwordless
+sudo. Use lowercase local short names of up to 24 letters or digits starting
+with a letter. An agent short name must be unique on this Mac across owners.
+The owner must be a local administrator with an ordinary login UID.
+
+1. Review and verify a release on a trusted device. Stage a separate sealed
+   runtime at /Library/AgentHosts/bluehost for example agent blue. Supply
+   the verified Node 24 executable as node and the reviewed application as
+   release, with locked production dependencies prepared in isolation using
+   npm ci --omit=dev --ignore-scripts. No .git, secrets or workspace links.
+   The full tree including parent directories must be root-owned, readable
+   and traversable by the host, with no external links, writable files for
+   other users or inherited write ACLs. Inspect recursively before executing
+   privileged code. The script checks critical paths only.
+2. Preview as an ordinary user. After security approval, the owner runs the
+   second command from that same verified release. Replace alex and blue.
+   Enter a fresh unique host password only at the macOS account prompt.
+   Store it outside agent reach. Never enter it in a shell argument.
+
+```sh
+cd /Library/AgentHosts/bluehost/release/operator
+AGENT_HOST_PLAN_ONLY=1 /bin/sh ./setup-agent-host alex blue
+/usr/bin/sudo -k -- /bin/sh /Library/AgentHosts/bluehost/release/operator/setup-agent-host alex blue
+```
+
+3. Validate the hidden account, non-admin membership, home mode 0700,
+   private logs, public key fingerprint, plist and owner-only receipt group
+   independently. Only the public SPKI is printed on stdout. The owner
+   must verify and pin it against the correct agent before any activation.
+   Keep each host out of the receipt group. macOS files inherit the parent
+   directory group. Test this on the target volume before use. A different
+   group must fail closed. The group sees opaque receipt references only.
+4. Existing accounts, homes, plists and reservations are never adopted.
+   On error leave the reservation in place. Inspect partial state as admin,
+   disable any incomplete account and reconcile manually before retrying.
+   Never remove a key or group used by another host. No automatic rollback.
+
+Before release, test on a disposable Mac with two owners, shared-group reuse
+for siblings, cross-owner denial, name collisions, ACLs, admin lookup failure,
+key recovery after interrupted setup and launchd permissions. Fixture tests
+exercise planning only. Initial provisioning and recovery stay Mac-only.
