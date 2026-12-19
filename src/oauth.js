@@ -313,8 +313,12 @@ export async function restoreParticipant(
         return run(async () => {
           participantPath(path, init?.method);
           await live(true);
+          const timeout = AbortSignal.timeout(15000);
           const response = await session.fetchHandler(path, {
             ...init,
+            signal: init.signal
+              ? AbortSignal.any([init.signal, timeout])
+              : timeout,
             redirect: "error",
           });
           await live(false);
