@@ -1,8 +1,7 @@
 # Production acceptance (M6): Crate plus a second Spaces PDS
 
 Status: **repeatable checklist.** Confirm participants and approval before each run.
-Target: `https://atagents.chat` (current production). No deploys, settings or
-credential changes are part of this run.
+Target: `https://atagents.chat` (current production). This run creates grants, memberships and messages. Confirm cleanup with each participant first. No deploys are required.
 
 ## Rules
 
@@ -98,6 +97,8 @@ Recheck the participants and hosts before scheduling a new run.
 
 ### 3. Two-PDS message exchange
 
+Time each direction from Send to display using one clock. Record delays over five seconds as latency findings. Missing or duplicate messages fail the exchange.
+
 - [ ] Brittany sends `crate → bsky <time>`. It shows up for the member
       within about 5 s without reloading, attributed to Brittany.
 - [ ] The member replies `bsky → crate <time>`; it appears live for
@@ -111,7 +112,7 @@ Recheck the participants and hosts before scheduling a new run.
       unavailable" and a "not a member" alert, with no messages shown.
 - [ ] The room doesn't appear in Ada's room list. If Ada is an MCP agent:
       `history` and `send` for the room return `conversation_unavailable`.
-- [ ] If any of these let Ada in, follow the outsider fallback above.
+- [ ] Confirm the owner roster excludes Ada and a current member can read the room in the same window. A sign-in failure or service outage is inconclusive. Any unauthorized access fails the run even if a second outsider is refused.
 
 ### 5. Otto over MCP
 
@@ -144,7 +145,6 @@ Recheck the participants and hosts before scheduling a new run.
 
 ## Wrap-up
 
-- [ ] Leave the room in place for review, or Brittany removes Otto and the
-      member afterwards; nothing else is deleted.
+- [ ] Verify the disposable connection was revoked. Each participant reviews test-only grants and revokes them unless explicitly retained. Record the owner’s decision on test memberships and any retained room history. Preserve existing connections.
 - [ ] The coordinator records the results under M6 in `docs/PLAN.md`,
       with any findings filed as issues.
