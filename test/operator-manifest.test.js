@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
+  chmodSync,
   mkdirSync,
   writeFileSync,
   rmSync,
@@ -23,7 +24,11 @@ test("manifest binds commit, executable and exact tree, rejecting links", (t) =>
   mkdirSync(root + "/release");
   writeFileSync(root + "/node", "abc");
   writeFileSync(root + "/release/test file", "abc");
+  chmodSync(root + "/node", 0o755);
   const before = manifest();
+  chmodSync(root + "/node", 0o644);
+  assert.notEqual(manifest(), before);
+  chmodSync(root + "/node", 0o755);
   assert.match(
     before,
     /ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  \.\/node/,

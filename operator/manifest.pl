@@ -17,13 +17,14 @@ find({no_chdir => 1, wanted => sub {
     die "invalid path\n" if $path =~ /[\x00-\x1f\x7f]/;
     my @info = lstat($path);
     die "unsafe entry\n" if !@info || -l _;
+    my $mode = sprintf "%04o", $info[2] & 07777;
     if (-d _) {
-        $entries{$path} = 'directory';
+        $entries{$path} = "$mode directory";
         return;
     }
     die "unsafe file\n" unless -f _ && $info[3] == 1;
     open my $file, '<:raw', $path or die "unreadable entry\n";
-    $entries{$path} = Digest::SHA->new(256)->addfile($file)->hexdigest;
+    $entries{$path} = "$mode " . Digest::SHA->new(256)->addfile($file)->hexdigest;
     close $file or die "close failed\n";
 }}, '.');
 print "commit $commit\n";

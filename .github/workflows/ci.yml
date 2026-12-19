@@ -62,8 +62,14 @@ jobs:
           cp "$(command -v node)" "$tree/node"
           npm ci --prefix "$tree/release" --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund
           (cd "$tree/release" && ../node --input-type=module -e 'await import("./operator/service.mjs"); await import("./operator/terminal.mjs")')
+          find "$tree/release" -type d -exec chmod 755 {} +
+          find "$tree/release" -type f -exec chmod 644 {} +
+          chmod 755 "$tree/node"
           /usr/bin/perl operator/manifest.pl "$GITHUB_SHA" "$tree" > "$out/manifest.sha256"
           COPYFILE_DISABLE=1 tar -czf "$out/operator.tar.gz" -C "$tree" node release
+          mkdir "$RUNNER_TEMP/roundtrip"
+          COPYFILE_DISABLE=1 tar -xzpf "$out/operator.tar.gz" -C "$RUNNER_TEMP/roundtrip"
+          /usr/bin/perl operator/manifest.pl "$GITHUB_SHA" "$RUNNER_TEMP/roundtrip" | cmp "$out/manifest.sha256" -
           cp operator/manifest.pl "$out/verify.pl"
           cd "$out"
           printf 'Commit %s, architecture %s\n\n' "$GITHUB_SHA" "$(uname -m)" >> "$GITHUB_STEP_SUMMARY"
