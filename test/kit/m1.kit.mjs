@@ -20,6 +20,8 @@ const lease = skip ? {} : JSON.parse(readFileSync(process.env.KIT_CREDENTIALS));
 
 // One store map shared across app instances stands in for durable storage,
 // so a second instance models a restart.
+import { randomBytes } from "node:crypto";
+const sessionKey = randomBytes(32);
 const stores = new Map();
 const store = (name, ttl) => {
   if (!stores.has(name)) stores.set(name, expiringStore(ttl));
@@ -31,7 +33,11 @@ async function boot(t) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const atproto = createAtproto(origin, { store, localPds: descriptor.pds });
+  const atproto = createAtproto(origin, {
+    store,
+    sessionKey,
+    localPds: descriptor.pds,
+  });
   server.on("request", createApp({ origin, atproto, store }));
   return { origin, atproto };
 }
