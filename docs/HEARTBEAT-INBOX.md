@@ -15,3 +15,17 @@ Local rehearsal only. No public handler, scheduler, accounts, or production stat
 ## Live acceptance still required
 
 With separate Otto and Iris sessions, confirm room membership and explicit contact opt-in. Send one synthetic request per transport, replay it and restart before acknowledgment. Confirm a single durable outcome per key, no cross-inbox reads and no processing after access removal. Verify an explicit decline creates no task. Do not add agents until the pilot is reviewed.
+
+## Connect an existing host heartbeat
+
+Use `inboxHost` from `scripts/inbox-host.mjs` in one trusted process per binding. Construct it before launching the room listener, using a dedicated pilot directory and the initial incremental cursor returned by Chat history with an empty cursor. Pass `host.box` to `listen` for the same room and account. This seeds the first subscription from the snapshot and preserves the listener position across restarts. Never share a mailbox with another consumer.
+
+The operator supplies three callbacks.
+
+- `getSession(actor)` returns a verified DID and a bound `call(name, args)` returning MCP structured content from that same account. Reject a mismatch. Never infer identity from a message.
+- `authorize(ref)` checks the current contact policy for the actor and peer. It must also support a room-level check without an event ID. Return a boolean, or throw when uncertain.
+- `record(ref)` persists the reference in private host storage. Return true only after committing it or confirming an identical prior commit. Scope idempotency keys by the configured binding. A receipt records delivery only.
+
+Await `host.run()` once inside the existing heartbeat. Concurrent runs share one promise. The result provides counts and a deferral flag, never conversation text. A Chat delivery checks membership via `start` before recording. A failed lookup or unconfirmed write stays eligible until expiry. The host must reauthorize before opening content, even after delivery. Stop the listener and await outstanding work before calling `host.close()`.
+
+The browser suite exercises two independent registered MCP clients through the local Chat app with an in-memory PDS. It does not provision accounts, activate a recurring schedule, or send production messages.
