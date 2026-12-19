@@ -10,8 +10,8 @@ valid() {
 }
 [ "$#" = 2 ] && valid "$1" && valid "$2" || fail 'expected owner and agent short names'
 owner=$1 agent=$2
-host=${agent}host group=${owner}-refs
-[ "$owner" != "$host" ] || fail 'owner collision'
+host=${agent}host group=${owner}-refs sender=${agent}send sendgroup=${agent}-sendrefs
+[ "$owner" != "$sender" ] && [ "$owner" != "$host" ] || fail 'owner collision'
 home=/Users/$host
 out=/Library/AgentReceipts-$host
 label=chat.atagents.$host
@@ -21,7 +21,7 @@ entry=$runtime/release/operator/main.mjs
 node=$runtime/node
 # Planning never invokes system tools or reads accounts.
 if [ "${AGENT_HOST_PLAN_ONLY:-}" = 1 ]; then
-  printf '%s\n' "$owner" "$host" "$group" "$home" "$out" "$plist" "$entry"
+  printf '%s\n' "$owner" "$host" "$group" "$home" "$out" "$plist" "$entry" "$sender" "$sendgroup"
   exit 0
 fi
 [ "$(uname -s)" = Darwin ] && [ "$(id -u)" = 0 ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || fail 'local admin Terminal required'
@@ -59,7 +59,10 @@ chmod 644 "$runtime/owner"
 trusted "$runtime/owner"
 users=$(dscl . -list /Users)
 if printf '%s\n' "$users" | grep -ixq "$host" || id "$host" >/dev/null 2>&1; then fail 'existing host account'; fi
+[ ! -e "/Users/$sender" ] && [ ! -L "/Users/$sender" ] || fail 'existing sender home'
+if printf '%s\n' "$users" | grep -ixq "$sender" || id "$sender" >/dev/null 2>&1; then fail 'existing sender'; fi
 groups=$(dscl . -list /Groups)
+if printf '%s\n' "$groups" | grep -ixq "$sendgroup"; then fail 'existing sender group'; fi
 if ! printf '%s\n' "$groups" | grep -ixq "$group"; then
   dseditgroup -o create "$group"
   dseditgroup -o edit -a "$owner" -t user "$group"
@@ -80,6 +83,9 @@ check_group() {
   [ -z "$primary" ] || fail 'primary group collision'
 }
 check_group
+create_isolated_user() (
+host=$1
+home=/Users/$host
 # Password prompt on the local TTY only. Never pass a password as an argument.
 sysadminctl -addUser "$host" -home "$home" -shell /usr/bin/false -password - >&2
 [ "$(id -un "$host")" = "$host" ] && [ "$(id -u "$host")" -ge 501 ] || fail 'account creation'
@@ -108,7 +114,18 @@ check_boot_access() {
   ' || fail 'FileVault exclusion unconfirmed'
 }
 check_boot_access
+[ "$(dscl . -read "/Users/$host" UserShell)" = 'UserShell: /usr/bin/false' ] || fail 'interactive shell'
+)
+create_isolated_user "$host"
+create_isolated_user "$sender"
 check_group
+# Only the per-agent sender can read this host outbox.
+dseditgroup -o create "$sendgroup"
+dseditgroup -o edit -a "$sender" -t user "$sendgroup"
+group=$sendgroup
+owner=$sender
+check_group
+owner=$SUDO_USER
 mkdir "$out"
 chown "$host:$gid" "$out"
 chmod 750 "$out"
