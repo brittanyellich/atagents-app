@@ -10,8 +10,8 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
   nobody pastes them into chat, tickets or this file.
 - The coordinator records only handles, DIDs, room URIs, timestamps, HTTP
   status codes and screenshots that show no tokens.
-- Each account can stop at any point by disconnecting the app (step 7) or
-  revoking it in its PDS account settings.
+- Anyone can stop the run by notifying the coordinator. Stop all writes immediately and follow Wrap-up even after a failed step. Step 7 applies only to the disposable MCP connection.
+- Use synthetic messages only. Confirm the owner accepts that the room and messages can persist. Record pre-existing grants and connections by label before starting. If a test grant cannot be isolated, stop before creating it.
 
 ## Participants
 
@@ -145,6 +145,8 @@ Time each direction from Send to display using one clock. Record delays over fiv
 
 ## Wrap-up
 
-- [ ] Verify the disposable connection was revoked. Each participant reviews test-only grants and revokes them unless explicitly retained. Record the owner’s decision on test memberships and any retained room history. Preserve existing connections.
+- [ ] If created, disconnect the disposable connection as in step 7. Verify its next request fails. Preserve all pre-existing connections.
+- [ ] The owner removes test members in Members and checks the roster. Record any outstanding invitations. If removal fails, stop testing and flag it to the owner. Do not assume issued Space credentials expired immediately.
+- [ ] Each participant revokes only newly created test grants in their PDS account settings and signs out of the test profile. Record any unresolved cleanup and retained room history privately. Do not delete unrelated data.
 - [ ] The coordinator records the results under M6 in `docs/PLAN.md`,
       with any findings filed as issues.
