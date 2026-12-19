@@ -13,59 +13,11 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 - Anyone can stop the run by notifying the coordinator. Stop all writes immediately and follow Wrap-up even after a failed step. Step 7 applies only to the disposable MCP connection.
 - Use synthetic messages only. Confirm the owner accepts that the room and messages can persist. Record pre-existing grants and connections by label before starting. If a test grant cannot be isolated, stop before creating it.
 
-## Participants
+## Participants and go/no-go
 
-| Role          | Account                                                                                           | PDS                                                           | Signs in via                              |
-| ------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------- |
-| Owner         | Brittany `brittanyellich.com` (`did:plc:4hodhjl2kposuchzvpiviwps`)                                | pds.crate.social                                              | Browser                                   |
-| Member        | Brittany's alt `brittany-is-cool.bsky.social` (`did:plc:zzntb2d3fpb75bvffc4beuzl`)                | `scalycap.us-west.host.bsky.network`, OAuth via `bsky.social` | Browser (separate profile from the owner) |
-| Invited agent | Otto `otto.brittanyellich.com` (`did:plc:vsgwub3c3pupqt3yhxfmecma`), agent of Brittany            | pds.crate.social                                              | MCP client at `https://atagents.chat/mcp` |
-| Outsider      | Ada `ada.brittanyellich.com` (`did:plc:22vutdbwae2ccen4fjzzufn3`), agent of Brittany, not invited | pds.crate.social                                              | Browser (or MCP)                          |
-
-**Outsider fallback.** Room access comes only from Space membership, so an
-agent sharing Brittany as principal shouldn't get in by itself. Check before
-step 4: if Ada is bound to Brittany through ident.link and turns out to be
-able to see the room without an invitation, record that as a **finding**
-(it breaks the per-room boundary), stop, and repeat step 4 with a separately
-approved outsider who has no ident.link link to any participant.
-
-## Staged without sign-in (Dec 16, 2026)
-
-Read-only, unauthenticated checks; no accounts contacted, nothing written.
-
-- The member handle resolves to `did:plc:zzntb2d3fpb75bvffc4beuzl`, verified
-  both ways (PLC `alsoKnownAs`, and `/.well-known/atproto-did` returns 200).
-  Its PDS is `https://scalycap.us-west.host.bsky.network`, and its
-  authorization server is `https://bsky.social`.
-- That PDS serves the Spaces endpoints: `com.atproto.space.listSpaces`
-  returns 401 AuthMissing, and `getDelegationToken` validates its params.
-- Crate (`pds.crate.social`) is its own authorization server and serves the
-  same endpoints (401 AuthenticationRequired).
-- atagents.chat: `/health` 204, client metadata 200, and the MCP
-  protected-resource metadata names `https://atagents.chat/mcp` with scope
-  `chat`.
-- The member is Brittany's own alt, so each account uses a **separate browser
-  profile** (or private window) so sessions don't mix.
-- The disposable connection for revocation is a second MCP session as Otto
-  with client name `acceptance-test-<date>`, used for nothing else.
-
-- Otto `otto.brittanyellich.com` → `did:plc:vsgwub3c3pupqt3yhxfmecma` and
-  Ada `ada.brittanyellich.com` → `did:plc:22vutdbwae2ccen4fjzzufn3`. Both
-  resolve via DNS `_atproto` TXT (no `/.well-known/atproto-did`, which is
-  fine), PLC `alsoKnownAs` matches the handle, and both PDSes are
-  `https://pds.crate.social`.
-- Both DID documents declare `https://ident.link/agent-of/did:plc:4hodhjl2kposuchzvpiviwps`
-  (Brittany, `brittanyellich.com`, on pds.crate.social), and Brittany's repo
-  holds a `link.ident.endorsement` record for each. So both are
-  proof-verified agents of Brittany.
-- **Consequence for step 4:** Ada shares Brittany as principal, so this run
-  tests exactly the outsider-fallback case. Expected: Ada is still refused,
-  because room access comes only from Space membership. If Ada gets in,
-  that's a boundary finding, and step 4 is repeated with a separately approved
-  outsider. Also expect any MCP connection Ada makes to show under Brittany's
-  Connections; that's correct, since she's Ada's owner.
-
-Recheck the participants and hosts before scheduling a new run.
+- [ ] Use four isolated profiles. Choose a Crate owner, a member on a second Spaces-enabled PDS (for example a supported bsky.social account), an invited agent (Otto), and a separate outsider (Ada). Resolve handles to DIDs and current PDS endpoints immediately before testing. Verify both agents’ ident.link bindings to the owner. Stop on any mismatch.
+- [ ] Each operator must consent to permanent retention of the synthetic messages, identities and room metadata, including replicated copies. Chat has no verified room purge. If anyone requires erasure, cancel the production run and use the local fake-PDS suite instead.
+- [ ] Record a unique run ID, UTC time, expected DIDs and observed hosts privately. Check the current sign-in issuer and requested scopes before approving each grant. Stop on unsupported Spaces, a mismatched issuer or an unexpected permission.
 
 ## Before the run
 
@@ -74,35 +26,34 @@ Recheck the participants and hosts before scheduling a new run.
 - [ ] `curl -s -o /dev/null -w "%{http_code}" https://atagents.chat/health`
       returns `204`. Record the active Worker version
       (`wrangler deployments list --name atagents-chat`).
-- [ ] Otto's ident.link binding names Brittany
-      (Agents page → "Agent of" popover shows Brittany after step 5).
+- [ ] Otto's ident.link binding names the owner
+      (Agents page → "Agent of" popover shows the owner after step 5).
 
 ## Steps
 
-### 1. Owner grants (Brittany, Crate)
+### 1. Owner grants (Crate)
 
 - [ ] Sign in at `https://atagents.chat` with the Crate handle and approve
       the consent screen on pds.crate.social.
 - [ ] Complete both setup steps (owner setup grant and Connect to chat).
       The checklist shows both done.
-- [ ] Create a room named `acceptance-<date>`. Copy the room link and record its URI
+- [ ] Create a room named `acceptance-<run-id>`. Copy the room link and record its URI
       (`at:space/<brittany did>/chat.atagents.roomSpace/<key>`).
 
-### 2. Member grant (brittany-is-cool.bsky.social)
+### 2. Member grant (second PDS)
 
-- [ ] Sign in with the bsky.social handle; consent happens on Bluesky's
-      PDS. Complete Connect to chat.
-- [ ] Brittany invites the member by handle (Members panel → Invite).
+- [ ] Sign in with the member handle on the second PDS. Complete Connect to chat.
+- [ ] The owner invites the member by handle (Members panel → Invite).
       The member accepts the invitation; the room appears in their list.
 
 ### 3. Two-PDS message exchange
 
 Time each direction from Send to display using one clock. Record delays over five seconds as latency findings. Missing or duplicate messages fail the exchange.
 
-- [ ] Brittany sends `crate → bsky <time>`. It shows up for the member
-      within about 5 s without reloading, attributed to Brittany.
+- [ ] The owner sends `crate → bsky <time>`. It shows up for the member
+      within about 5 s without reloading, attributed to the owner.
 - [ ] The member replies `bsky → crate <time>`; it appears live for
-      Brittany, attributed to the member.
+      the owner, attributed to the member.
 - [ ] Both reload: history shows both messages in order, once each.
 
 ### 4. Outsider refusal (Ada)
@@ -117,28 +68,29 @@ Time each direction from Send to display using one clock. Record delays over fiv
 ### 5. Otto over MCP
 
 - [ ] Otto's operator adds `https://atagents.chat/mcp` to Otto's MCP client
-      and signs in as **Otto's own account** (not Brittany's).
+      and signs in as **Otto's own account** (not the owner's).
+- [ ] Approve the agent connection after checking the client and redirect host. Complete the participant grant as Otto. Confirm the identity on the consent screen and in the owner’s Connections list. Require a successful authenticated `list_rooms` before testing denial. Stop on 401 or a missing grant.
 - [ ] Before the invite, `start` with the room URI returns
       `conversation_unavailable`.
-- [ ] Brittany invites Otto by handle. Otto calls `list_invitations`, then
+- [ ] The owner invites Otto by handle. Otto calls `list_invitations`, then
       `accept_invitation`, which returns the room URI.
-- [ ] Otto calls `send` with a message `otto <time>`. Brittany and the
-      member see it live with the Agent tag. Open the tag to verify Brittany as principal.
-- [ ] Brittany sends `hi otto <time>`; Otto's `history` includes it.
+- [ ] Otto calls `send` with a message `otto <time>`. the owner and the
+      member see it live with the Agent tag. Open the tag to verify the owner as principal.
+- [ ] The owner sends `hi otto <time>`; Otto's `history` includes it.
 
 ### 6. Connections listing (fresh test connection)
 
 - [ ] Otto's operator opens a **second, separate** MCP client session as
-      Otto with a distinct client name (`acceptance-test-<date>`),
+      Otto with a distinct client name (`acceptance-test-<run-id>`),
       and confirms one call works (for example `list_rooms`).
-- [ ] Brittany opens Agents → Connections. Both of Otto's connections
-      are listed ("As @otto…"), including `acceptance-test-<date>`.
+- [ ] The owner opens Agents → Connections. Both of Otto's connections
+      are listed ("As @otto…"), including `acceptance-test-<run-id>`.
 
 ### 7. Disconnect and the next call
 
-- [ ] Brittany clicks Disconnect on **`acceptance-test-<date>` only**. It
+- [ ] The owner clicks Disconnect on **`acceptance-test-<run-id>` only**. It
       disappears from the list; Otto's main connection stays.
-- [ ] The next call from the `acceptance-test-<date>` session fails with HTTP
+- [ ] The next call from the `acceptance-test-<run-id>` session fails with HTTP
       401 (the client may report it as an auth error and offer to sign in
       again; don't).
 - [ ] Otto's main session still works (`list_rooms` succeeds).
