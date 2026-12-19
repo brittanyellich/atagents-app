@@ -169,3 +169,45 @@ test("lost rotation and concurrent disconnect never restore a spent token", asyn
     await assert.rejects(open().get(agent));
   }
 });
+
+import { restoreParticipant } from "../src/oauth.js";
+test("two wrappers queue live checks and never forward service auth", async () => {
+  const { store, opts, agent } = await fixture();
+  let calls = 0;
+  const restore = async (_, exact) => ({
+    fetchHandler: async () =>
+      exact.exclusive(async () => {
+        calls++;
+        await exact.get(agent);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return calls;
+      }),
+  });
+  const [one, two] = await Promise.all(
+    [1, 2].map(() => restoreParticipant(store, opts, restore)),
+  );
+  for (const bad of [
+    "/xrpc/com.atproto.server.getServiceAuth",
+    "https://other.invalid/xrpc/com.atproto.space.getRecord",
+    "//other.invalid/xrpc/com.atproto.space.getRecord",
+  ])
+    await assert.rejects(one.fetchHandler(bad, { method: "GET" }));
+  assert.equal(calls, 0);
+  assert.deepEqual(
+    await Promise.all(
+      [one, two].map((s) =>
+        s.fetchHandler("/xrpc/com.atproto.space.getRecord", { method: "GET" }),
+      ),
+    ),
+    [1, 2],
+  );
+});
+test("expired claim removed on use without reviving spent token", async () => {
+  const { store, name, open, agent } = await fixture();
+  await store.set(name, { claim: "lost", claimedAt: Date.now() });
+  await assert.rejects(open().get(agent));
+  assert.equal((await store.get(name)).claim, "lost");
+  await store.set(name, { claim: "lost", claimedAt: Date.now() - 60001 });
+  await assert.rejects(open().get(agent));
+  assert.equal(await store.get(name), undefined);
+});

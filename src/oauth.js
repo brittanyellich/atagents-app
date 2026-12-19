@@ -261,44 +261,66 @@ export function createAtproto(
     },
     participantCommitment: (connection) =>
       prepareConnection(sessions, connection),
-    async restoreBound({ id, agent, issuer, oauth }) {
-      try {
-        const exact = boundStore(sessions, { id, agent, issuer, oauth });
-        const session = await client(id, exact).restore(agent);
-        // Do not disturb the SDK's CAS snapshot during concurrent calls.
-        // Access-token expiry can trigger a refresh of this exact grant.
-        const live = async (renew) => {
-          const inspect = () =>
-            boundStore(sessions, { id, agent, issuer, oauth }).get(agent);
-          let { tokenSet } = await inspect();
-          if (renew && Date.parse(tokenSet.expires_at) <= Date.now()) {
-            await session.getTokenInfo("auto");
-            ({ tokenSet } = await inspect());
-          }
-          if (Date.parse(tokenSet.expires_at) <= Date.now()) throw Error();
-        };
-        await live(true);
-        return Object.freeze({
-          did: agent,
-          async fetchHandler(path, init) {
-            try {
-              participantPath(path, init?.method);
-              await live(true);
-              const response = await session.fetchHandler(path, {
-                ...init,
-                redirect: "error",
-              });
-              await live(false);
-              return response;
-            } catch {
-              throw Error("Participant connection unavailable");
-            }
-          },
-        });
-      } catch {
-        throw Error("Participant connection unavailable");
-      }
-    },
+    restoreBound: (binding) =>
+      restoreParticipant(sessions, binding, (id, exact, agent) =>
+        client(id, exact).restore(agent),
+      ),
     restore: (purpose, did) => client(purpose).restore(did),
   };
+}
+
+// Queue the complete restore and each complete request, including both live
+// reads, outside the SDK lock. Sharing the SDK lock here would deadlock.
+const pending = new Map();
+export async function restoreParticipant(
+  sessions,
+  { id, agent, issuer, oauth },
+  restore,
+) {
+  const key = JSON.stringify([id, agent]);
+  async function run(fn) {
+    const current = (pending.get(key) ?? Promise.resolve())
+      .catch(() => {})
+      .then(fn);
+    pending.set(key, current);
+    try {
+      return await current;
+    } catch {
+      throw Error("Participant connection unavailable");
+    } finally {
+      if (pending.get(key) === current) pending.delete(key);
+    }
+  }
+  return run(async () => {
+    const exact = boundStore(sessions, { id, agent, issuer, oauth });
+    const session = await restore(id, exact, agent);
+    // Do not disturb the SDK's CAS snapshot during concurrent calls.
+    // Access-token expiry can trigger a refresh of this exact grant.
+    const live = async (renew) => {
+      const inspect = () =>
+        boundStore(sessions, { id, agent, issuer, oauth }).get(agent);
+      let { tokenSet } = await inspect();
+      if (renew && Date.parse(tokenSet.expires_at) <= Date.now()) {
+        await session.getTokenInfo("auto");
+        ({ tokenSet } = await inspect());
+      }
+      if (Date.parse(tokenSet.expires_at) <= Date.now()) throw Error();
+    };
+    await live(true);
+    return Object.freeze({
+      did: agent,
+      async fetchHandler(path, init) {
+        return run(async () => {
+          participantPath(path, init?.method);
+          await live(true);
+          const response = await session.fetchHandler(path, {
+            ...init,
+            redirect: "error",
+          });
+          await live(false);
+          return response;
+        });
+      },
+    });
+  });
 }

@@ -89,15 +89,29 @@ export function boundStore(store, { id, agent, issuer, oauth }) {
     return row;
   };
   let snapshot, held;
+  async function available() {
+    const current = await store.snapshot(name);
+    const { claim, claimedAt } = current.value;
+    if (
+      typeof claim === "string" &&
+      Number.isSafeInteger(claimedAt) &&
+      Date.now() - claimedAt > 60000
+    ) {
+      // Never restore possibly spent credentials. CAS protects a later login.
+      await current.replace(undefined);
+      requireBinding(false);
+    }
+    return current;
+  }
   // The SDK locks before reading and through refresh persistence. Claim the
   // encrypted row across isolates too. No timeout takeover: an interrupted
-  // rotation may already have spent the old token. Require operator recovery.
+  // rotation may already have spent the old token. Delete stale claims on next use for fresh consent.
   async function exclusive(fn) {
     requireBinding(!held);
-    const before = await store.snapshot(name);
+    const before = await available();
     let value = validate(before.value);
     const claim = randomUUID();
-    requireBinding(await before.replace({ claim }));
+    requireBinding(await before.replace({ claim, claimedAt: Date.now() }));
     const marker = await store.snapshot(name);
     requireBinding(marker.value.claim === claim);
     held = () => ({
@@ -117,7 +131,7 @@ export function boundStore(store, { id, agent, issuer, oauth }) {
   }
   const get = async (did) => {
     requireBinding(did === agent);
-    const next = held ? held() : await store.snapshot(name);
+    const next = held ? held() : await available();
     const row = validate(next.value);
     snapshot = next;
     return row;
