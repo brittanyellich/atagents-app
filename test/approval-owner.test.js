@@ -54,6 +54,7 @@ test("root helper rejects ACLs and failed inspection before loading host code", 
   for (const [entry, rc, ok] of [
     ["", 0, true],
     ["", 1, false],
+    ["/Library", 0, false],
     ["/Library/IrisHost", 0, false],
     ["/Library/IrisHost/owner", 0, false],
   ]) {

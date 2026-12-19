@@ -6,7 +6,7 @@ set -eu
 # Reject the wrong caller before executing any code in the service home.
 pin=/Library/IrisHost/owner
 check_pin_tree() {
-  unsafe=$(/usr/bin/find /Library/IrisHost "$pin" -prune \( -acl -o -type l -o ! -user root -o -perm -020 -o -perm -002 \) -print) || return 1
+  unsafe=$(/usr/bin/find /Library /Library/IrisHost "$pin" -prune \( -acl -o -type l -o ! -user root -o -perm -020 -o -perm -002 \) -print) || return 1
   [ -z "$unsafe" ]
 }
 check_pin_tree || exit 1
