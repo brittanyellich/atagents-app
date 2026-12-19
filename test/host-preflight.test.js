@@ -7,6 +7,7 @@ test("sudo risks never permit acknowledgement", () => {
     "NOPASSWD: ALL",
     "Defaults:alex !authenticate",
     "timestamp_timeout = -1",
+    "timestamp_timeout=5",
     "Defaults !tty_tickets",
     "timestamp_type=global",
     "",

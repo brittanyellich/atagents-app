@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const unsafe =
-  /NOPASSWD|!\s*(?:authenticate|tty_tickets)\b|timestamp_timeout\s*=\s*-\d|timestamp_type\s*=\s*global/i;
+  /NOPASSWD|!\s*(?:authenticate|tty_tickets)\b|timestamp_timeout\s*=(?!\s*0(?:\s|,|$))|timestamp_type\s*=\s*global/i;
 const tools =
   /(?:^|[. _-])(paseo|claude|codex|opencode|cursor|op)(?:$|[. _-])/i;
 function fail() {
