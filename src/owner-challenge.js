@@ -123,8 +123,14 @@ export function verifyReceiptPin({
   receiptCertificate,
   receiptPin,
   publicKey,
+  rpKey,
 }) {
-  const leaf = new X509Certificate(receiptCertificate);
+  let leaf;
+  try {
+    leaf = new X509Certificate(receiptCertificate);
+  } catch {
+    requireValid(false);
+  }
   const spki = leaf.publicKey.export({ type: "spki", format: "der" });
   requireValid(
     !leaf.ca &&
@@ -133,29 +139,38 @@ export function verifyReceiptPin({
       leaf.validFromDate.getTime() <= Date.now() &&
       Date.now() < leaf.validToDate.getTime() &&
       sha(spki).toString("base64url") === receiptPin &&
-      !leaf.publicKey.equals(publicKey),
+      !leaf.publicKey.equals(publicKey) &&
+      (!rpKey || !leaf.publicKey.equals(rpKey)),
   );
 }
 
 export function ownerChallenge({
   pins,
   store,
-  tickets = cloudStore("pending", 300000),
+  tickets: testTickets,
   pds,
+  atproto,
+  connectionId,
   authority,
   spaces,
   changed,
 }) {
+  requireValid(
+    testTickets === undefined ||
+      (process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== "production"),
+  );
+  const tickets = testTickets ?? cloudStore("pending", 300000);
   verifyReceiptPin(pins);
   validateRpKey(pins);
-  const dispatch = participantDispatch({
-    agent: pins.agent,
-    pds,
-    spaces,
-    store,
-    changed,
-  });
-
+  requireValid(
+    typeof connectionId === "string" &&
+      connectionId.startsWith("iris:") &&
+      valid(connectionId.slice(5)) &&
+      typeof atproto?.participantCommitment === "function" &&
+      typeof atproto.restoreBound === "function" &&
+      typeof pds?.authorize === "function" &&
+      spaces,
+  );
   const config = Object.freeze({ ...pins });
   const {
     owner,
@@ -167,8 +182,10 @@ export function ownerChallenge({
     publicKey,
     receiptPin,
   } = config;
+  const connection = Object.freeze({ id: connectionId, agent, issuer });
   const binding = sha(
     JSON.stringify([
+      connectionId,
       owner,
       agent,
       issuer,
@@ -190,6 +207,7 @@ export function ownerChallenge({
     async begin(pickup, oauth) {
       verifyReceiptPin(config);
       requireValid(valid(pickup) && valid(oauth));
+      requireValid((await atproto.participantCommitment(connection)) === oauth);
       const { challenge, terms } = await pds.start({ pickup, oauth });
       const packet = { challenge, terms };
       const { digest, until } = checkChallenge(config, packet, pickup, oauth);
@@ -254,8 +272,23 @@ export function ownerChallenge({
           grant.client === config.client &&
           grant.resource === config.resource &&
           grant.policy === policy &&
+          grant.oauth === record.oauth &&
           valid(grant.session),
       );
+      const bound = Object.freeze({ ...connection, oauth: record.oauth });
+      requireValid(
+        (await atproto.participantCommitment(connection)) === record.oauth &&
+          now() < until,
+      );
+      const dispatch = participantDispatch({
+        pds,
+        atproto,
+        bound,
+        agent,
+        spaces,
+        store,
+        changed,
+      });
       return participant({
         authority,
         binding,
