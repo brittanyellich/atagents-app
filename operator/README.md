@@ -14,10 +14,11 @@ This proves control of the isolated account and its interactive Terminal under t
 
 ## Verify the existing account and prepare storage
 
-Brittany already created the hidden standard account **irishost**. Verify UID 502, no admin membership and a 0700 home owned by irishost before continuing. Stop on any mismatch. Do not enable automatic login. Check that no other user has an ACL granting access. In a trusted admin Terminal run the following once. Stop if any existing directory or group has an unexpected owner or members.
+Brittany already created the hidden standard account **irishost**. Verify UID 502, no admin membership and a 0700 home owned by irishost before continuing. The admin membership check must explicitly report no membership. Stop on any mismatch or lookup error. Do not enable automatic login. Check that no other user has an ACL granting access. In a trusted admin Terminal run the following once. Stop if any existing directory or group has an unexpected owner or members.
 
 ```sh
 /usr/bin/id irishost
+/usr/sbin/dseditgroup -o checkmember -m irishost admin
 /usr/bin/stat -f '%Su %Lp' /Users/irishost
 /bin/ls -lde /Users/irishost
 /usr/bin/dscl . -read /Users/irishost IsHidden
@@ -54,7 +55,7 @@ as_iris_host /usr/bin/git -C /Users/irishost/release rev-parse HEAD
 Check that HEAD exactly matches REV. Install the locked dependencies including the terminal QR library. Run package tooling only as irishost, never as root. Do this before generating the key.
 
 ```sh
-as_iris_host /Library/IrisHost/node /Library/IrisHost/npm/bin/npm-cli.js --prefix /Users/irishost/release ci --include=dev --ignore-scripts --no-audit --no-fund
+as_iris_host /Library/IrisHost/node /Library/IrisHost/npm/bin/npm-cli.js --prefix /Users/irishost/release ci --omit=dev --ignore-scripts --no-audit --no-fund
 as_iris_host /bin/sh -c 'umask 077 && touch /Users/irishost/logs/service.log /Users/irishost/logs/errors.log'
 as_iris_host /Library/IrisHost/node --disable-sigusr1 /Users/irishost/release/operator/main.mjs generate
 as_iris_host /Library/IrisHost/node --disable-sigusr1 /Users/irishost/release/operator/main.mjs public
