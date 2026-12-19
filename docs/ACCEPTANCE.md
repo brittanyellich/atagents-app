@@ -8,7 +8,7 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 - Each account signs itself in, in its own browser profile or MCP client.
   Nobody shares passwords, app passwords, tokens or session cookies, and
   nobody pastes them into chat, tickets or this file.
-- The coordinator records only handles, DIDs, room URIs, timestamps, HTTP
+- Each operator compares connection IDs locally in memory and discards them after cleanup. Keep client metadata on the private run sheet. The coordinator’s shared report includes only handles, DIDs, room URIs, timestamps, HTTP
   status codes and screenshots that show no tokens.
 - Anyone can stop the run by notifying the coordinator. Stop test activity immediately, allowing only preapproved cleanup and follow Wrap-up even after a failed step. Step 7 applies only to the disposable MCP connection.
 - Use synthetic messages only. Confirm the owner accepts that the room and messages can persist. Record pre-existing grants and connections by label before starting. If a test grant cannot be isolated, stop before creating it.
@@ -26,16 +26,16 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 - [ ] `curl -s -o /dev/null -w "%{http_code}" https://atagents.chat/health`
       returns `204`. Record the active Worker version
       (`wrangler deployments list --name atagents-chat`).
-- [ ] Before any sign-in, the owner and each operator approve a private run sheet for their profile. Record the expected client ID and name, exact redirect URI and host from the chosen client configuration, issuer from the verified account server metadata, and exact scopes from the reviewed deployment configuration for each grant. For MCP client grants only, include the MCP resource `https://atagents.chat/mcp` and scope `chat`. Compare each approval screen and request to that baseline. Abort before consent if any field differs or cannot be verified.
+- [ ] Before each authorization, after any dynamic registration and before granting consent, the owner and each operator approve a private run sheet for their profile. Record the expected client ID and name, exact redirect URI and host from the chosen client configuration or fresh registration response, issuer from the verified account server metadata, and exact scopes from the reviewed deployment configuration for each grant. For MCP client grants only, include the MCP resource `https://atagents.chat/mcp` and scope `chat`. Compare each approval screen and request to that baseline. Abort before consent if any field differs or cannot be verified.
 
 ## Steps
 
 ### 1. Owner grants (Crate)
 
 - [ ] Sign in at `https://atagents.chat` with the Crate handle and approve
-      the consent screen on pds.crate.social.
+      the consent screen only on the verified Crate issuer.
 - [ ] Complete both setup steps (owner setup grant and Connect to chat).
-      The checklist shows both done.
+      Confirm both grants in the deployed UI. Compare the observed room identifier with the deployed version of src/rooms.js. Stop and record discrepancies.
 - [ ] Create a room named `acceptance-<run-id>`. Copy the room link and record its URI
       (`at:space/<owner DID>/chat.atagents.roomSpace/<key>`).
 
@@ -62,7 +62,7 @@ This is a single end-to-end user experience smoke check per direction, including
       unavailable" and a "not a member" alert, with no messages shown.
 - [ ] The room doesn't appear in Ada's room list. Also connect Ada separately through MCP as the uninvited account. Use an empty client profile, verify Ada’s DID in the OAuth transaction and the new grant under Ada in the owner’s Connections list, and stop on ambiguity. Require a successful authenticated `list_rooms` control, then verify with synthetic data that
       `history` and `send` for the room return `conversation_unavailable`.
-- [ ] Confirm the owner roster excludes Ada and a current member can read the room in the same window. A sign-in failure or service outage is inconclusive. Any unauthorized access fails the run even if a second outsider is refused.
+- [ ] Confirm the owner roster excludes Ada and a current member can read the room in the same window. Require a member MCP history read of the same URI immediately before and after the denied calls. A sign-in failure, failed control, or service outage is inconclusive. This verifies observed denial only, not its internal cause. Any unauthorized access fails the run even if a second outsider is refused.
 
 ### 5. Otto over MCP
 
