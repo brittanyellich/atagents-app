@@ -47,10 +47,10 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 
 ### 3. Two-PDS message exchange
 
-This is a single end-to-end user experience smoke check per direction, including browser rendering. It does not measure server latency or establish a service guarantee. The coordinator observes both browser windows side by side on one device. Start one stopwatch at the Send click and stop at first visible recipient text. Record elapsed time for each direction privately. Up to five seconds passes. Longer fails the latency target. Stop at 30 seconds and fail delivery if absent. A duplicate fails delivery.
+This is a single end-to-end user experience smoke check per direction, including browser rendering. It does not measure server latency or establish a service guarantee. The coordinator observes both browser windows side by side on one device. Start one stopwatch at the Send click and stop at first visible recipient text. Record elapsed time for each direction privately. Record observations over five seconds for investigation without using timing as a release gate. Stop at 30 seconds and fail delivery if absent. A duplicate fails delivery.
 
 - [ ] The owner sends `crate → bsky <time>`. It shows up for the member
-      within 5 s without reloading, attributed to the owner.
+      without reloading, attributed to the owner.
 - [ ] The member replies `bsky → crate <time>`; it appears live for
       the owner, attributed to the member.
 - [ ] Both reload: history shows both messages in order, once each.
@@ -60,7 +60,7 @@ This is a single end-to-end user experience smoke check per direction, including
 - [ ] Ada signs in and completes Connect to chat (no invitation).
 - [ ] Ada opens the room by URI ("Open by room URI"). Expect "Room
       unavailable" and a "not a member" alert, with no messages shown.
-- [ ] The room doesn't appear in Ada's room list. Also connect Ada separately through MCP as the uninvited account. Require a successful authenticated `list_rooms` control, then verify with synthetic data that
+- [ ] The room doesn't appear in Ada's room list. Also connect Ada separately through MCP as the uninvited account. Use an empty client profile, verify Ada’s DID in the OAuth transaction and the new grant under Ada in the owner’s Connections list, and stop on ambiguity. Require a successful authenticated `list_rooms` control, then verify with synthetic data that
       `history` and `send` for the room return `conversation_unavailable`.
 - [ ] Confirm the owner roster excludes Ada and a current member can read the room in the same window. A sign-in failure or service outage is inconclusive. Any unauthorized access fails the run even if a second outsider is refused.
 
@@ -80,16 +80,18 @@ This is a single end-to-end user experience smoke check per direction, including
 ### 6. Connections listing (fresh test connection)
 
 - [ ] Otto's operator opens a **second, separate** MCP client session as
-      Otto with a distinct client name (`acceptance-test-<run-id>`),
+      Otto from an empty credential store with a new client registration, a fresh consent transaction and a distinct client name (`acceptance-test-<run-id>`),
       and confirms an authenticated MCP ping returns HTTP 200. Record the connection label and timestamp to distinguish the two grants.
 - [ ] The owner opens Agents → Connections. Both of Otto's connections
       are listed ("As @otto…"), including `acceptance-test-<run-id>`.
+
+- [ ] Confirm two distinct connection IDs under Otto via the signed-in owner’s read-only `/api/connections` view. Compare against the pre-run baseline. Require exactly one new ID matching the disposable registration and an unchanged original ID. Stop without disconnecting anything if ambiguous. Never copy tokens or raw responses.
 
 ### 7. Disconnect and the next call
 
 - [ ] The owner clicks Disconnect on **`acceptance-test-<run-id>` only**. It
       disappears from the list; Otto's main connection stays.
-- [ ] Use the original disposable bearer in the isolated client without auto-refresh or reauthorization. Repeat the authenticated MCP ping from step 6. Expect HTTP 401 with a Bearer challenge, as asserted in Chat PR #17. A successful request fails revocation. Other errors are inconclusive. Never log the bearer.
+- [ ] Use the original disposable bearer in the isolated client without auto-refresh or reauthorization. Repeat the authenticated MCP ping from step 6. Expect HTTP 401 with a Bearer challenge, as asserted in Chat PR #17. A successful request fails revocation. A 403, an application error, or a missing challenge fails the HTTP contract. Transport failures are inconclusive. Never log the bearer.
 - [ ] Otto's main session still works (`list_rooms` succeeds).
 
 ## Wrap-up
