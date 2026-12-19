@@ -100,3 +100,11 @@ test("template drift cannot install a job without both safe flags", () => {
         d === "true" && r === "false",
       );
 });
+test("a rejected render never reaches the launch directory", () => {
+  const render = source.indexOf('tmp=$(mktemp "$runtime/provisioning/');
+  const check = source.indexOf("\ncheck_plist\n", render);
+  const publish = source.indexOf('ln "$tmp" "$plist"', render);
+  assert.ok(render > 0 && check > render && publish > check);
+  assert.doesNotMatch(source, /mktemp .*LaunchDaemons/);
+  assert.match(source.slice(render, check), /trap .*unlink.*EXIT/);
+});
