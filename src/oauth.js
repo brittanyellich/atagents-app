@@ -5,7 +5,11 @@ import { NodeOAuthClient } from "@atproto/oauth-client-node";
 import { isValidDid, isValidHandle } from "@atproto/syntax";
 import { createIdentity } from "./identity.js";
 import { CLIENT_SCOPE, missingScopes, SPACE_TYPE } from "./scopes.js";
-import { boundStore, prepareConnection } from "./participant-binding.js";
+import {
+  participantPath,
+  boundStore,
+  prepareConnection,
+} from "./participant-binding.js";
 import { expiringStore } from "./store.js";
 
 // A failed OAuth return. `detail` holds raw values; only the allowlisting in
@@ -188,7 +192,7 @@ export function createAtproto(
             const lock = prefix + name;
             const next = (locks.get(lock) ?? Promise.resolve())
               .catch(() => {})
-              .then(fn);
+              .then(() => (bound ? bound.exclusive(fn) : fn()));
             locks.set(lock, next);
             try {
               return await next;
@@ -278,8 +282,12 @@ export function createAtproto(
           did: agent,
           async fetchHandler(path, init) {
             try {
+              participantPath(path, init?.method);
               await live(true);
-              const response = await session.fetchHandler(path, init);
+              const response = await session.fetchHandler(path, {
+                ...init,
+                redirect: "error",
+              });
               await live(false);
               return response;
             } catch {

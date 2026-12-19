@@ -111,3 +111,61 @@ test("an absent or noncanonical issuer cannot form a commitment", async () => {
     await assert.rejects(prepareConnection(store, { ...opts, issuer }));
   }
 });
+
+import { participantPath } from "../src/participant-binding.js";
+test("bound transport accepts only relative participant Spaces XRPC", () => {
+  const path = "/xrpc/com.atproto.space.getRecord?space=a";
+  assert.equal(participantPath(path, "GET"), path);
+  assert.equal(
+    participantPath("/xrpc/com.atproto.space.createRecord", "POST"),
+    "/xrpc/com.atproto.space.createRecord",
+  );
+  for (const bad of [
+    "https://other.invalid" + path,
+    "//other.invalid" + path,
+    "/\\other.invalid" + path,
+    "/xrpc/com.atproto.server.getServiceAuth",
+    "/xrpc/com.atproto.space.putRecord",
+    "/xrpc/com.atproto.space.getRecord/../com.atproto.server.getServiceAuth",
+    new URL(path, "https://other.invalid"),
+  ]) {
+    for (const method of ["GET", "POST"])
+      assert.throws(() => participantPath(bad, method));
+  }
+  assert.throws(() => participantPath(path, "POST"));
+});
+
+test("independent clients cannot rotate the same connection concurrently", async () => {
+  const { open, agent, row } = await fixture();
+  const one = open(),
+    two = open();
+  const rotated = {
+    ...row,
+    tokenSet: { ...row.tokenSet, refresh_token: nonce() },
+  };
+  await one.exclusive(async () => {
+    await one.get(agent);
+    await assert.rejects(
+      two.exclusive(() => assert.fail("entered twice")),
+      /unavailable/,
+    );
+    await one.set(agent, rotated);
+  });
+  await two.exclusive(async () =>
+    assert.deepEqual(await two.get(agent), rotated),
+  );
+});
+test("lost rotation and concurrent disconnect never restore a spent token", async () => {
+  for (const disconnect of [false, true]) {
+    const { open, agent, name, store } = await fixture();
+    const one = open();
+    await assert.rejects(
+      one.exclusive(async () => {
+        await one.get(agent);
+        if (disconnect) await store.del(name);
+        else throw Error("ambiguous rotation");
+      }),
+    );
+    await assert.rejects(open().get(agent));
+  }
+});

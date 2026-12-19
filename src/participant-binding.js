@@ -1,4 +1,9 @@
-import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import {
+  randomUUID,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+} from "node:crypto";
 import { PARTICIPANT, SPACE_TYPE } from "./scopes.js";
 
 function requireBinding(ok) {
@@ -83,10 +88,36 @@ export function boundStore(store, { id, agent, issuer, oauth }) {
     );
     return row;
   };
-  let snapshot;
+  let snapshot, held;
+  // The SDK locks before reading and through refresh persistence. Claim the
+  // encrypted row across isolates too. No timeout takeover: an interrupted
+  // rotation may already have spent the old token. Require operator recovery.
+  async function exclusive(fn) {
+    requireBinding(!held);
+    const before = await store.snapshot(name);
+    let value = validate(before.value);
+    const claim = randomUUID();
+    requireBinding(await before.replace({ claim }));
+    const marker = await store.snapshot(name);
+    requireBinding(marker.value.claim === claim);
+    held = () => ({
+      value,
+      replace(next) {
+        value = next;
+        return true;
+      },
+    });
+    try {
+      const result = await fn();
+      requireBinding(await marker.replace(value));
+      return result;
+    } finally {
+      snapshot = held = undefined;
+    }
+  }
   const get = async (did) => {
     requireBinding(did === agent);
-    const next = await store.snapshot(name);
+    const next = held ? held() : await store.snapshot(name);
     const row = validate(next.value);
     snapshot = next;
     return row;
@@ -98,6 +129,7 @@ export function boundStore(store, { id, agent, issuer, oauth }) {
     requireBinding(await previous.replace(value));
   };
   return {
+    exclusive,
     get,
     set: (did, row) => replace(did, validate(row)),
     del: (did) => replace(did, undefined),
@@ -111,4 +143,24 @@ export async function prepareConnection(store, { id, agent, issuer }) {
   const oauth = commitment(id, agent, issuer, value);
   await boundStore(store, { id, agent, issuer, oauth }).get(agent);
   return oauth;
+}
+
+const allowed = new Map([
+  [
+    "GET",
+    new Set([
+      "com.atproto.space.getRecord",
+      "com.atproto.space.listSpaces",
+      "com.atproto.space.getDelegationToken",
+    ]),
+  ],
+  ["POST", new Set(["com.atproto.space.createRecord"])],
+]);
+export function participantPath(path, method) {
+  requireBinding(typeof path === "string" && !/[#\\\s\x00-\x1f]/.test(path));
+  const route = path.split("?", 1)[0];
+  requireBinding(
+    route.startsWith("/xrpc/") && allowed.get(method)?.has(route.slice(6)),
+  );
+  return path;
 }
