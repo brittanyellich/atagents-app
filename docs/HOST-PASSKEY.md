@@ -76,7 +76,12 @@ transaction enforce one outstanding request per host through redemption,
 at most three starts per host per 15 minutes and ten per owner per hour,
 including denied attempts. Never queue excess starts or reset on restart.
 Return a signed single-use start ticket bound to owner, host, scope, epoch,
-request ID and two-minute deadline. Reject unsolicited or replayed requests
+request ID and two-minute deadline. Deliver only on the mutually authenticated
+private channel to the pinned host. The host checks the service signature,
+recipient, epoch and deadline and consumes the ID in durable storage before
+contacting Chat. The service atomically matches the ticket digest and all
+bound fields to its outstanding row when accepting the signed request. No
+later step can extend the ticket deadline. Reject unsolicited or replayed requests
 before displaying any prompt. Show “Didn't start this? Deny and revoke”
 to cancel, invalidate the host mapping, revoke its sessions and require
 local re-pairing. Denial and revocation are never rate limited by starts.
@@ -95,7 +100,9 @@ local re-pairing. Denial and revocation are never rate limited by starts.
    phone. Authenticate the owner to view only their requests. Show the
    verified agent, host, target, permissions, duration and requested action.
    Resolve handles and DIDs independently. Escape all untrusted display
-   strings. Never rely on agent-supplied names for identity.
+   strings. Never rely on agent-supplied names for identity. Render only
+   from the immutable request and receipt that feed the challenge. Confirm
+   their digest again at submission. Any change requires a fresh start.
    Require a signed, short-lived Chat completion receipt over the transaction
    hash, host key, agent DID and approved scopes. Verify against a pinned
    Chat key before moving pending to confirmable. Bind its digest into the
@@ -155,7 +162,11 @@ Neither mode is enabled. Hugo recommends a device-bound FIDO2 security key
 such as a YubiKey over NFC. The other option is synced passkeys with Advanced
 Data Protection and security keys protecting the Apple Account. Verify that
 account policy independently. WebAuthn cannot prove ADP or account recovery
-settings. Block enrollment until the owner selects and verifies a policy.
+settings. For synced mode the owner must inspect both account settings
+on a trusted device at enrollment and after recovery or account changes,
+and record only the outcome and date. This is an owner attestation, not
+continuous technical enforcement. Suspend approval on known policy loss.
+Block enrollment until the owner selects and verifies a policy.
 
 Check signed backup eligibility (BE) and backup state (BS) at registration
 and every assertion. Require BE=0 and BS=0 for device-bound mode. For the
