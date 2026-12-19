@@ -101,14 +101,22 @@ export async function operate({
   } finally {
     stop();
     clearTimeout(timer);
-    watcher?.close();
-    pinWatch?.close();
-    await draining;
-    await host?.close();
-    policy.close();
-    if (phone)
-      report(
-        (await phone.close()) ? "revoke-request-accepted" : "check-revocation",
-      );
+    try {
+      watcher?.close();
+      pinWatch?.close();
+      await draining;
+      await host?.close();
+    } finally {
+      try {
+        policy.close();
+      } finally {
+        if (phone)
+          report(
+            (await phone.close())
+              ? "revoke-request-accepted"
+              : "check-revocation",
+          );
+      }
+    }
   }
 }

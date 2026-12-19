@@ -105,6 +105,12 @@ export function receiptPolicy(home, out) {
       closeSync(fd);
     }
     renameSync(tmp, join(out, id + ".json"));
+    const parent = openSync(out, "r");
+    try {
+      fsyncSync(parent);
+    } finally {
+      closeSync(parent);
+    }
     return true;
   }
   return { pins, authorize, record, close: () => db.close() };
