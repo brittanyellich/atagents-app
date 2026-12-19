@@ -67,10 +67,11 @@ test("root helper rejects ACLs and failed inspection before loading host code", 
     ["/Library/AgentOperator", 0, false],
     ["/Library/AgentOperator/owner", 0, false],
     ["/Library/AgentOperator/host", 0, false],
+    ["/Library/AgentOperator/release/nested", 0, false],
   ]) {
     const cmd =
-      'pin=/Library/AgentOperator/owner; inspect(){ echo "$entry"; return "$rc"; }\n' +
-      gate.replace("/usr/bin/find", "inspect");
+      'pin=/Library/AgentOperator/owner; inspect(){ if [ "$entry" = /Library/AgentOperator/release/nested ] && [ "$1" = /Library ]; then return 0; fi; echo "$entry"; return "$rc"; }\n' +
+      gate.replaceAll("/usr/bin/find", "inspect");
     assert.equal(
       spawnSync("/bin/sh", ["-c", cmd], { env: { entry, rc: String(rc) } })
         .status === 0,

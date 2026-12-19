@@ -8,6 +8,10 @@ pin=$root/owner
 binding=$root/host
 check_pin_tree() {
   unsafe=$(/usr/bin/find /Library "$root" "$pin" "$binding" -prune \( -acl -o -type l -o ! -user root -o -perm -020 -o -perm -002 \) -print) || return 1
+  [ -z "$unsafe" ] || return 1
+  unsafe=$(/usr/bin/find "$root" \( -acl -o ! -user root -o -perm -020 -o -perm -002 \
+    -o -perm -4000 -o -perm -2000 -o ! \( -type d -o -type f \) \
+    -o \( -type f -links +1 \) \) -print) || return 1
   [ -z "$unsafe" ]
 }
 check_pin_tree || exit 1
