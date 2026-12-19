@@ -26,7 +26,7 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 - [ ] `curl -s -o /dev/null -w "%{http_code}" https://atagents.chat/health`
       returns `204`. Record the active Worker version
       (`wrangler deployments list --name atagents-chat`).
-- [ ] Before any sign-in, the owner and each operator approve a private run sheet for their profile. Record the expected client ID and name, exact redirect URI and host from the chosen client configuration, issuer from the verified account server metadata, and exact scopes from the reviewed deployment configuration for each grant. Include the MCP resource `https://atagents.chat/mcp` and scope `chat`. Compare each approval screen and request to that baseline. Abort before consent if any field differs or cannot be verified.
+- [ ] Before any sign-in, the owner and each operator approve a private run sheet for their profile. Record the expected client ID and name, exact redirect URI and host from the chosen client configuration, issuer from the verified account server metadata, and exact scopes from the reviewed deployment configuration for each grant. For MCP client grants only, include the MCP resource `https://atagents.chat/mcp` and scope `chat`. Compare each approval screen and request to that baseline. Abort before consent if any field differs or cannot be verified.
 
 ## Steps
 
@@ -82,16 +82,16 @@ This is a single end-to-end user experience smoke check per direction, including
 - [ ] Otto's operator opens a **second, separate** MCP client session as
       Otto from an empty credential store with a new client registration, a fresh consent transaction and a distinct client name (`acceptance-test-<run-id>`),
       and confirms an authenticated MCP ping returns HTTP 200. Record the connection label and timestamp to distinguish the two grants.
-- [ ] The owner opens Agents → Connections. Both of Otto's connections
+- [ ] The owner opens Agents → Connections. All of Otto's connections
       are listed ("As @otto…"), including `acceptance-test-<run-id>`.
 
-- [ ] Confirm two distinct connection IDs under Otto via the signed-in owner’s read-only `/api/connections` view. Compare against the pre-run baseline. Require exactly one new ID matching the disposable registration and an unchanged original ID. Stop without disconnecting anything if ambiguous. Never copy tokens or raw responses.
+- [ ] Immediately before step 6, snapshot the full set of existing connection IDs under Otto, including the working step 5 connection. After registration, compare all IDs via the signed-in owner’s read-only `/api/connections` view. Use the step 6 baseline. Require exactly one new ID matching the disposable registration and every baseline ID unchanged. Stop without disconnecting anything if ambiguous. Never copy tokens or raw responses.
 
 ### 7. Disconnect and the next call
 
 - [ ] The owner clicks Disconnect on **`acceptance-test-<run-id>` only**. It
       disappears from the list; Otto's main connection stays.
-- [ ] Use the original disposable bearer in the isolated client without auto-refresh or reauthorization. Repeat the authenticated MCP ping from step 6. Expect HTTP 401 with a Bearer challenge, as asserted in Chat PR #17. A successful request fails revocation. A 403, an application error, or a missing challenge fails the HTTP contract. Transport failures are inconclusive. Never log the bearer.
+- [ ] Use the original disposable bearer in the isolated client without auto-refresh or reauthorization. Repeat the authenticated MCP ping from step 6. Test hypothesis from the local regression in Chat PR #17 (not a verified production guarantee): the first request after disconnect returns HTTP 401 with a Bearer challenge. Record the observed result. A successful request fails revocation. A 403, an application error, or a missing challenge fails that hypothesis. Transport failures are inconclusive. Never log the bearer.
 - [ ] Otto's main session still works (`list_rooms` succeeds).
 
 ## Wrap-up
