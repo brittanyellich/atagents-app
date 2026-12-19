@@ -76,3 +76,10 @@ existing pin blocks installation. This reserves the binding for a future
 transport. It does not enable generic approval. The local pilot still checks
 `/Library/IrisHost/owner` and rejects ACLs on that file or its parent before
 calling the host runtime. Reinstall the reviewed helper before first use.
+
+The dedicated installer always runs preflight before reservation. Unreadable
+policy, unsafe sudo settings and detected agent tools block installation.
+Check Accessibility, Input Monitoring, Screen Recording and administrator
+password custody manually. Inspect other tool locations, sudo includes,
+directory policy and previous grants. A clean scan is not proof of absence.
+The pilot-only warning acknowledgement cannot override dedicated setup.

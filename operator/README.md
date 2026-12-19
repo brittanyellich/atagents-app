@@ -88,6 +88,18 @@ as_iris_host /bin/sh -c 'umask 077 && set -C && cat > /Users/irishost/pins.json'
 
 ## Load and approve
 
+Before setup and every approval, run the following in the trusted local
+Terminal. Install the reviewed preflight from a root-controlled copy only.
+Do not run code from an agent workspace as root. Stop on any failure.
+Tool warnings require typing ACKNOWLEDGE MAIN MAC. This exception applies
+only to tools on the main pilot Mac. Unsafe sudo policy always blocks.
+Repeat the manual TCC and password custody checks above.
+
+```sh
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0644 "$TRUSTED_RELEASE/operator/preflight.mjs" /Library/IrisHost/preflight.mjs
+/usr/bin/sudo -k -- /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /Library/IrisHost/node --disable-sigusr1 /Library/IrisHost/preflight.mjs pilot "$(/usr/bin/id -un)"
+```
+
 Pin the local owner once from the owner’s trusted, non-root Terminal.
 Check the printed short name and UID independently before running sudo.
 This pilot accepts lowercase short names starting with a letter, followed by
