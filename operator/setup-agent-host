@@ -92,6 +92,7 @@ check_group() {
 check_queue() {
   [ -d "$out" ] && [ ! -L "$out" ] || fail 'collector queue type'
   [ -d "$home" ] && [ ! -L "$home" ] || fail 'collector home type'
+  [ "$(stat -f '%u:%Lp' "$home")" = "$(id -u "$host"):700" ] || fail 'collector home ownership'
   [ "$(stat -f '%u:%g:%Lp' "$out")" = "$(id -u "$host"):$gid:750" ] || fail 'collector queue ownership'
   acl=$(find "$out" "$home" -prune -acl -print) || fail 'collector ACL lookup'
   [ -z "$acl" ] || fail 'collector ACL'

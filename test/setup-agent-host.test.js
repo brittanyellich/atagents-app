@@ -215,7 +215,13 @@ test("collector install and audit reject queue ownership, mode and ACL drift", (
   const start = source.indexOf("check_queue() {");
   const fn = source.slice(start, source.indexOf("\n}", start) + 2);
   assert.equal(source.match(/^  check_queue$/gm).length, 2);
-  const check = (metadata = "7001:7002:750", acl = "", rc = "0", out = ".") =>
+  const check = (
+    metadata = "7001:7002:750",
+    acl = "",
+    rc = "0",
+    out = ".",
+    homeMode = "7001:700",
+  ) =>
     spawnSync(
       "/bin/sh",
       [
@@ -224,18 +230,19 @@ test("collector install and audit reject queue ownership, mode and ACL drift", (
           "set -eu",
           "fail(){ exit 1; }",
           "host=fixture; gid=7002; home=.",
-          'stat(){ echo "$metadata"; }',
+          'stat(){ if [ "$2" = %u:%Lp ]; then echo "$homeMode"; else echo "$metadata"; fi; }',
           "id(){ echo 7001; }",
           'find(){ echo "$acl"; return "$rc"; }',
           fn,
           "check_queue",
         ].join("\n"),
       ],
-      { env: { out, metadata, acl, rc, PATH: "/usr/bin:/bin" } },
+      { env: { out, metadata, acl, rc, homeMode, PATH: "/usr/bin:/bin" } },
     ).status;
   assert.equal(check(), 0);
   for (const metadata of ["7003:7002:750", "7001:7003:750", "7001:7002:755"])
     assert.notEqual(check(metadata), 0);
+  assert.notEqual(check(undefined, "", "0", ".", "7001:755"), 0);
   assert.notEqual(check(undefined, "unexpected"), 0);
   assert.notEqual(check(undefined, "", "1"), 0);
   assert.notEqual(check(undefined, "", "0", "package.json"), 0);
