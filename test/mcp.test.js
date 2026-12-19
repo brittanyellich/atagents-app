@@ -462,3 +462,51 @@ test("initialize carries the agent rules: who may post, re-read first, never re-
   ])
     assert.ok(text.includes(needle), needle);
 });
+
+async function rotateTest(t) {
+  const { go, rpc, tokens, client_id } = await connect(t);
+  assert.equal(tokens.expires_in, 3600);
+  const swap = (refresh_token) =>
+    go("/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id,
+        refresh_token,
+      }),
+    });
+  return { swap, rpc, first: tokens.refresh_token };
+}
+test("one refresh wins, delayed replay disconnects the successor", async (t) => {
+  const { swap, rpc, first } = await rotateTest(t);
+  const responses = await Promise.all([swap(first), swap(first)]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
+  const next = await responses.find((r) => r.ok).json();
+  assert.equal((await rpc("tools/list", {}, next.access_token)).status, 200);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 61000);
+  assert.equal((await swap(first)).status, 400);
+  assert.equal((await rpc("tools/list", {}, next.access_token)).status, 401);
+  assert.equal((await swap(next.refresh_token)).status, 400);
+});
+for (const active of [true, false])
+  test(
+    active
+      ? "rotation cannot extend the absolute grant"
+      : "a month without refresh ends the connection",
+    async (t) => {
+      const { swap, first } = await rotateTest(t);
+      let token = first,
+        now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      if (active)
+        for (const days of [29, 29, 29]) {
+          now += days * 86400000;
+          const response = await swap(token);
+          assert.equal(response.status, 200);
+          token = (await response.json()).refresh_token;
+        }
+      now += (active ? 3 : 30) * 86400000 + 1000;
+      assert.ok([400, 401].includes((await swap(token)).status));
+    },
+  );

@@ -30,6 +30,19 @@ export function expiringStore(ttl, max = 4096) {
       if (entry.expires > Date.now()) return entry.value;
       entries.delete(key);
     },
+    // No await between checking the family and committing both lookups.
+    rotate(key, expected, next, rows) {
+      const family = store.get(key);
+      if (!family || (family.current ?? null) !== expected) return false;
+      try {
+        for (const [target, id, value] of rows) target.set(id, value);
+        store.set(key, next);
+        return true;
+      } catch (error) {
+        for (const [target, id] of rows) target.del(id);
+        throw error;
+      }
+    },
     take(key) {
       const value = store.get(key);
       entries.delete(key);

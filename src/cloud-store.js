@@ -71,6 +71,17 @@ export function cloudStore(namespace, ttl, fetcher = fetch, token) {
     del: (key) => request("DELETE", key),
     raise: (key, value) =>
       request("PATCH", key, { value, expires: Date.now() + ttl }),
+    async rotate(key, expected, next, rows) {
+      const result = await request("PATCH", key, {
+        expected,
+        next,
+        rows: rows.map(([, id, value]) => [
+          createHash("sha256").update(id).digest("hex"),
+          value,
+        ]),
+      });
+      return result?.committed === true;
+    },
     take: (key) => request("POST", key),
   };
 }

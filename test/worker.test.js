@@ -151,3 +151,58 @@ test("the state store's PATCH is an atomic max for cooldowns only", async () => 
   assert.equal((await patch(at, 1, { credential: "x" })).status, 400);
   assert.equal((await patch(at, "soon")).status, 400);
 });
+
+test("durable family rotation survives restart and rolls back a failed second insert", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { cloudStore } = await import("../src/cloud-store.js");
+  const db = new DatabaseSync(":memory:");
+  const storage = {
+    sql: {
+      exec(query, ...args) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync(fn) {
+      db.exec("BEGIN");
+      try {
+        const value = fn();
+        db.exec("COMMIT");
+        return value;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+  const store = (name) =>
+    cloudStore(
+      name,
+      3600000,
+      async (url, opts) =>
+        new OAuthState({ storage }, {}).fetch(new Request(url, opts)),
+      "fixture",
+    );
+  const families = store("families");
+  await families.set("family", { did: "agent" });
+  const { createHash } = await import("node:crypto");
+  const current = createHash("sha256").update("r1").digest("hex");
+  const rotate = () =>
+    families.rotate("family", null, { did: "agent", current }, [
+      [null, "a1", { expiresAt: Math.floor(Date.now() / 1000) + 600 }],
+      [null, "r1", { expires: Date.now() + 86400000 }],
+    ]);
+  db.exec(
+    "CREATE TRIGGER fail BEFORE INSERT ON oauth WHEN NEW.key LIKE '/refresh/%' BEGIN SELECT RAISE(ABORT,'failed'); END;",
+  );
+  await assert.rejects(rotate);
+  assert.equal(await store("access").get("a1"), undefined);
+  db.exec("DROP TRIGGER fail");
+  assert.equal(await rotate(), true);
+  assert.equal(await rotate(), false);
+  assert.equal((await store("families").get("family")).current, current);
+  assert.ok(await store("refresh").get("r1"));
+  await families.del("family");
+  assert.equal(await rotate(), false);
+  db.close();
+});
