@@ -6,7 +6,9 @@ import { PARTICIPANT, missingScopes } from "./scopes.js";
 const valid = (x) => typeof x === "string" && /^[\w-]{43}$/.test(x);
 const hash = (x) => createHash("sha256").update(x).digest("base64url");
 const denied = (res) =>
-  res.status(403).send("Request unavailable. Start again from Iris in Paseo.");
+  res
+    .status(403)
+    .send("Request unavailable. Start again in your private Terminal.");
 export const irisId = (id) => typeof id === "string" && id.startsWith("iris:");
 
 // A separate PDS session for every approval. Never fall back to the browser
@@ -113,7 +115,7 @@ export function irisRoutes(
     res
       .type("html")
       .send(
-        `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Reconnect Iris</title><h1>Reconnect Iris to Chat</h1><p>Only continue if you just asked Iris in private Paseo. Sign in as Iris on ${pds}. This lets Iris read and send messages in existing rooms. No owner or invitation access.</p><p>${did}</p><form method="post" action="/oauth/iris/open"><input type="hidden" name="id"><button disabled>Continue to Iris’s PDS</button></form><script nonce="${csp}">const id=location.hash.slice(1);history.replaceState(null,"",location.pathname);if(/^[a-zA-Z0-9_-]{43}$/.test(id)){document.querySelector("input").value=id;document.querySelector("button").disabled=false}</script>`,
+        `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Reconnect Iris</title><h1>Reconnect Iris to Chat</h1><p>Only continue if you just scanned the QR code in your own Terminal. Press Enter there only after this phone shows “Iris approved”. Sign in as Iris on ${pds}. This lets Iris read and send messages in existing rooms. No owner or invitation access.</p><p>${did}</p><form method="post" action="/oauth/iris/open"><input type="hidden" name="id"><button disabled>Continue to Iris’s PDS</button></form><script nonce="${csp}">const id=location.hash.slice(1);history.replaceState(null,"",location.pathname);if(/^[a-zA-Z0-9_-]{43}$/.test(id)){document.querySelector("input").value=id;document.querySelector("button").disabled=false}</script>`,
       );
   });
   app.post(
@@ -164,7 +166,7 @@ export function irisRoutes(
       await liveIris(config, atproto, grant.clientId, did);
       await clients.set(grant.clientId, {
         client_id: grant.clientId,
-        client_name: "Iris · private Paseo",
+        client_name: "Iris · private Terminal",
         redirect_uris: [],
         grant_types: ["refresh_token"],
         token_endpoint_auth_method: "none",
@@ -199,6 +201,8 @@ export function irisRoutes(
     res
       .set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" })
       .type("text")
-      .send("Iris approved. Return to private Paseo to finish.");
+      .send(
+        "Iris approved. Press Enter in the same Terminal window to finish.",
+      );
   };
 }

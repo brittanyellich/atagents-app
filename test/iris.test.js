@@ -105,7 +105,10 @@ test("only the signed host collects once. Link previews, forged proofs and callb
   const approved = await finish(cookie);
   assert.equal(approved.status, 200);
   assert.equal(approved.headers.get("location"), null);
-  assert.equal((await approved.text()).includes(id), false);
+  const message = await approved.text();
+  assert.equal(message.includes(id), false);
+  assert.match(message, /Iris approved.*Press Enter.*Terminal/);
+  assert.doesNotMatch(message, /Paseo/);
   assert.notEqual((await finish(cookie)).status, 200);
   assert.equal(
     (
