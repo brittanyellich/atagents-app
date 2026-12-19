@@ -122,3 +122,9 @@ policy fixture. Before rollout independently verify effective denial while
 the destination is online. Test wrong pins, revocation, sibling isolation,
 duplicate delivery, offline recovery, status visibility and disk exhaustion.
 Keep deployment evidence private. No deployment is included here.
+
+The read-only collector audit repeats the installation checks for queue
+ownership, exclusive group membership, permissions and ACLs. At intake,
+verifyQueueGroup performs several synchronous directory-service lookups
+per check. Measure tail latency under load before raising the current
+120 requests per minute limit. Preserve per-request revocation checks.

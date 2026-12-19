@@ -74,6 +74,28 @@ check_boot_access() {
     NF!=2 || !$1 || !uuid($2) || tolower($1)==tolower(host) || tolower($2)==tolower(guid) { exit 1 }
   ' || fail 'FileVault exclusion unconfirmed'
 }
+# Host processes never join this group. macOS inherits the directory GID.
+check_group() {
+  members=$(dscl . -read "/Groups/$group" GroupMembership)
+  [ "$members" = "GroupMembership: $owner" ] || fail 'unexpected group members'
+  uuid=$(dscl . -read "/Users/$owner" GeneratedUID)
+  [ "$(dscl . -read "/Groups/$group" GroupMembers)" = "GroupMembers: ${uuid#GeneratedUID: }" ] || fail 'unexpected group UUIDs'
+  attrs=$(dscl . -read "/Groups/$group")
+  if printf '%s\n' "$attrs" | grep -q '^NestedGroups:'; then fail 'nested group'; fi
+  gid=$(dscl . -read "/Groups/$group" PrimaryGroupID)
+  gid=${gid#PrimaryGroupID: }
+  case "$gid" in ''|*[!0-9]*) fail 'invalid receipt gid';; esac
+  [ "$gid" -ge 501 ] || fail 'system group'
+  primary=$(dscl . -search /Users PrimaryGroupID "$gid")
+  [ -z "$primary" ] || fail 'primary group collision'
+}
+check_queue() {
+  [ -d "$out" ] && [ ! -L "$out" ] || fail 'collector queue type'
+  [ -d "$home" ] && [ ! -L "$home" ] || fail 'collector home type'
+  [ "$(stat -f '%u:%g:%Lp' "$out")" = "$(id -u "$host"):$gid:750" ] || fail 'collector queue ownership'
+  acl=$(find "$out" "$home" -prune -acl -print) || fail 'collector ACL lookup'
+  [ -z "$acl" ] || fail 'collector ACL'
+}
 if [ "$audit" = yes ]; then
   [ "$(id -un "$host")" = "$host" ] && [ "$(id -u "$host")" -ge 501 ] || fail 'missing receiver'
   trusted "$runtime/owner"
@@ -81,6 +103,8 @@ if [ "$audit" = yes ]; then
   [ "$(dscl . -read "/Users/$host" IsHidden)" = 'IsHidden: 1' ] || fail 'not hidden'
   check_account_restrictions
   check_boot_access
+  check_group
+  check_queue
   exit 0
 fi
 for path in /Library /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
@@ -114,21 +138,6 @@ if ! printf '%s\n' "$groups" | grep -ixq "$group"; then
   dseditgroup -o create "$group"
   dseditgroup -o edit -a "$owner" -t user "$group"
 fi
-# Host processes never join this group. macOS inherits the directory GID.
-check_group() {
-  members=$(dscl . -read "/Groups/$group" GroupMembership)
-  [ "$members" = "GroupMembership: $owner" ] || fail 'unexpected group members'
-  uuid=$(dscl . -read "/Users/$owner" GeneratedUID)
-  [ "$(dscl . -read "/Groups/$group" GroupMembers)" = "GroupMembers: ${uuid#GeneratedUID: }" ] || fail 'unexpected group UUIDs'
-  attrs=$(dscl . -read "/Groups/$group")
-  if printf '%s\n' "$attrs" | grep -q '^NestedGroups:'; then fail 'nested group'; fi
-  gid=$(dscl . -read "/Groups/$group" PrimaryGroupID)
-  gid=${gid#PrimaryGroupID: }
-  case "$gid" in ''|*[!0-9]*) fail 'invalid receipt gid';; esac
-  [ "$gid" -ge 501 ] || fail 'system group'
-  primary=$(dscl . -search /Users PrimaryGroupID "$gid")
-  [ -z "$primary" ] || fail 'primary group collision'
-}
 check_group
 create_isolated_user() (
 host=$1
@@ -152,9 +161,7 @@ if [ "$mode" = collector ]; then
   mkdir "$out"
   chown "$host:$gid" "$out"
   chmod 750 "$out"
-  [ "$(stat -f '%u:%g:%Lp' "$out")" = "$(id -u "$host"):$gid:750" ] || fail 'collector queue ownership'
-  acl=$(find "$out" "$home" -prune -acl -print) || fail 'collector ACL lookup'
-  [ -z "$acl" ] || fail 'collector ACL'
+  check_queue
   exit 0
 fi
 create_isolated_user "$sender"
