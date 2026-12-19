@@ -78,7 +78,13 @@ export function inspect(
       .map((x) => "/private/etc/sudoers.d/" + x),
   ]) {
     trust(path);
-    const text = io.read(path);
+    // Strip physical comment lines before joining continuations. Keep
+    // numeric user IDs, include directives and ambiguous policy syntax.
+    const text = io
+      .read(path)
+      .split(/\r?\n/)
+      .map((line) => (/^\s*#(?!\s*(?:include|\d))/i.test(line) ? "" : line))
+      .join("\n");
     if (!text.trim() && path !== "/private/etc/sudoers") continue;
     // The only allowed include is the complete directory walked above.
     for (const line of text.replace(/\\\r?\n/g, "").split(/\r?\n/)) {
