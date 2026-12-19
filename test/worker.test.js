@@ -206,3 +206,21 @@ test("durable family rotation survives restart and rolls back a failed second in
   assert.equal(await rotate(), false);
   db.close();
 });
+
+test("Workers redact OAuth callback query values in every environment", async () => {
+  // Use the same JSONC subset as the production deploy workflow.
+  const text = await readFile(
+    new URL("../wrangler.jsonc", import.meta.url),
+    "utf8",
+  );
+  const config = JSON.parse(
+    text
+      .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*/g, (m, s) => s ?? "")
+      .replace(/,(\s*[}\]])/g, "$1"),
+  );
+  assert.equal(config.observability.redact_query_string, true);
+  for (const [name, env] of Object.entries(config.env ?? {})) {
+    if (env.observability !== undefined)
+      assert.equal(env.observability.redact_query_string, true, name);
+  }
+});
