@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { serverInstructions } from "./agents.js";
 import express from "express";
 import {
@@ -23,8 +23,8 @@ import { expiringStore, nonce } from "./store.js";
 export const MCP_SCOPE = "chat";
 const CODE_TTL = 120_000;
 const CONNECT_TTL = 10 * 60_000;
-const ACCESS_TTL = 900;
-const GRANT_TTL = 45 * 86400_000;
+const ACCESS_TTL = 3600;
+const GRANT_TTL = 90 * 86400_000;
 const REGISTRATION_TTL = 90 * 86400_000;
 const MCP_STATE = "mcp:";
 
@@ -117,7 +117,7 @@ export function installMcp(
   const codes = store("codes", CODE_TTL);
   const access = store("access", ACCESS_TTL * 1000);
   const refresh = store("refresh", GRANT_TTL);
-  const families = store("families", GRANT_TTL);
+  const families = store("families", 30 * 86400_000);
   // Each agent DID's connections (grant families), for listing and revoking.
   const connections = store("connections", GRANT_TTL);
   const secure = resource.protocol === "https:";
@@ -132,7 +132,26 @@ export function installMcp(
       throw new InvalidGrantError("Unsupported scope.");
   }
 
-  async function issue(grant) {
+  const digest = (token) => createHash("sha256").update(token).digest("hex");
+  async function issue(grant, token) {
+    const family = await families.get(grant.family);
+    if (!family || family.did !== grant.did)
+      throw new InvalidGrantError("Connection revoked.");
+    const presented = token && digest(token);
+    // Existing connections acquire their first digest on upgrade.
+    if (family.current && family.current !== presented) {
+      if (
+        presented &&
+        !(
+          presented === family.previous &&
+          Date.now() - family.rotatedAt <= 60000
+        )
+      ) {
+        await families.del(grant.family);
+        events?.disconnect("mcp:" + grant.family);
+      }
+      throw new InvalidGrantError("Refresh token already used.");
+    }
     const expiresIn = Math.min(
       ACCESS_TTL,
       Math.floor((grant.expires - Date.now()) / 1000),
@@ -140,13 +159,27 @@ export function installMcp(
     if (expiresIn <= 0) throw new InvalidGrantError("Connection expired.");
     const accessToken = nonce();
     const refreshToken = nonce();
-    await refresh.set(refreshToken, grant);
-    await access.set(accessToken, {
+    const accessValue = {
       clientId: grant.clientId,
       scopes: [MCP_SCOPE],
       expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
       extra: { did: grant.did, family: grant.family },
-    });
+    };
+    const committed = await families.rotate(
+      grant.family,
+      family.current ?? null,
+      {
+        did: grant.did,
+        current: digest(refreshToken),
+        previous: presented,
+        rotatedAt: Date.now(),
+      },
+      [
+        [access, accessToken, accessValue],
+        [refresh, refreshToken, grant],
+      ],
+    );
+    if (!committed) throw new InvalidGrantError("Connection changed.");
     return {
       token_type: "Bearer",
       access_token: accessToken,
@@ -287,13 +320,15 @@ export function installMcp(
       const grant = await getGrant(refresh, token, client);
       if (grant.expires <= Date.now())
         throw new InvalidGrantError("Connection expired.");
-      if (!(await refresh.take(token)))
-        throw new InvalidGrantError("Refresh token already used.");
-      return issue(grant);
+      return issue(grant, token);
     },
     async verifyAccessToken(token) {
       const grant = await access.get(token);
-      if (!grant || !(await families.get(grant.extra.family)))
+      if (
+        !grant ||
+        grant.expiresAt * 1000 <= Date.now() ||
+        !(await families.get(grant.extra.family))
+      )
         throw new InvalidTokenError("Invalid or expired MCP token.");
       return { ...grant, token, resource };
     },

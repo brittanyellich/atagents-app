@@ -52,6 +52,66 @@ export class OAuthState extends DurableObject {
       // An atomic max for cooldown deadlines: keeps the later { until }, so
       // concurrent writers can't shorten one. Returns the kept value.
       case "PATCH": {
+        if (key.startsWith("/families/")) {
+          const { expected, next, rows } = await request.json();
+          const valid = (id) =>
+            typeof id === "string" && /^[a-f0-9]{64}$/.test(id);
+          if (
+            !Array.isArray(rows) ||
+            rows.length !== 2 ||
+            !rows.every((row) => Array.isArray(row) && valid(row[0])) ||
+            next?.current !== rows[1][0] ||
+            (expected !== null && !valid(expected))
+          )
+            return new Response(null, { status: 400 });
+          const [[access, a], [refresh, r]] = rows;
+          const deadline = a?.expiresAt * 1000;
+          const time = Date.now();
+          if (
+            !Number.isSafeInteger(deadline) ||
+            deadline <= time ||
+            deadline > time + 3600000 ||
+            !Number.isSafeInteger(r?.expires) ||
+            r.expires < deadline ||
+            r.expires > time + 90 * DAY ||
+            JSON.stringify([next, a, r]).length > 65536
+          )
+            return new Response(null, { status: 400 });
+          const committed = this.ctx.storage.transactionSync(() => {
+            const [old] = this.sql
+              .exec(
+                "SELECT value FROM oauth WHERE key = ? AND expires > ?",
+                key,
+                time,
+              )
+              .toArray();
+            if (!old) return false;
+            const prior = JSON.parse(old.value);
+            if ((prior.current ?? null) !== expected || prior.did !== next.did)
+              return false;
+            this.sql.exec("DELETE FROM oauth WHERE expires <= ?", time);
+            this.sql.exec(
+              "INSERT INTO oauth VALUES (?, ?, ?)",
+              "/access/" + access,
+              JSON.stringify(a),
+              deadline,
+            );
+            this.sql.exec(
+              "INSERT INTO oauth VALUES (?, ?, ?)",
+              "/refresh/" + refresh,
+              JSON.stringify(r),
+              r.expires,
+            );
+            this.sql.exec(
+              "UPDATE oauth SET value = ?, expires = ? WHERE key = ?",
+              JSON.stringify(next),
+              Math.min(time + 30 * DAY, r.expires),
+              key,
+            );
+            return true;
+          });
+          return Response.json({ committed });
+        }
         if (!key.startsWith("/space-cooldowns/"))
           return new Response(null, { status: 404 });
         const { value, expires } =
