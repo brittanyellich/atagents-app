@@ -224,3 +224,44 @@ test("Workers redact OAuth callback query values in every environment", async ()
       assert.equal(env.observability.redact_query_string, true, name);
   }
 });
+
+test("approval proof and pickup each have one winner across container and DO restarts", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { cloudStore } = await import("../src/cloud-store.js");
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query, ...args) {
+      const rows = db.prepare(query).all(...args);
+      return { toArray: () => rows };
+    },
+  };
+  const container = () =>
+    cloudStore(
+      "pending",
+      300000,
+      (url, init) => {
+        assert.match(new URL(url).pathname, /^\/pending\/[a-f0-9]{64}$/);
+        return new OAuthState({ storage: { sql } }, {}).fetch(
+          new Request(url, init),
+        );
+      },
+      "synthetic",
+    );
+  try {
+    for (const phase of ["proof", "pickup"]) {
+      const key = "owner-chat-v1:synthetic:" + phase + ":ticket";
+      const row = { digest: "synthetic", until: 123 };
+      await container().set(key, row);
+      const race = await Promise.all(
+        Array.from({ length: 8 }, () => container().take(key)),
+      );
+      assert.deepEqual(race.filter(Boolean), [row]);
+      assert.equal(await container().take(key), undefined);
+      await container().set(key, row);
+      db.exec("UPDATE oauth SET expires=0");
+      assert.equal(await container().take(key), undefined);
+    }
+  } finally {
+    db.close();
+  }
+});
