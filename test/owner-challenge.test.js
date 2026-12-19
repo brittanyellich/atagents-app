@@ -5,6 +5,7 @@ import {
   createPublicKey,
   generateKeyPairSync,
   verify,
+  sign,
 } from "node:crypto";
 import { hostApproval } from "../scripts/owner-challenge.mjs";
 import fixtureBytes from "./fixtures/chat-approval-v1.json" with { type: "json" };
@@ -37,7 +38,16 @@ function fixture() {
     session = nonce(),
     store = expiringStore(300000);
   const host = hostApproval(pins, privateKey, oauth);
-  const result = { issuer, subject: agent, client, resource, policy, session };
+  const rp = generateKeyPairSync("ed25519");
+  const result = {
+    epoch: nonce(),
+    issuer,
+    subject: agent,
+    client,
+    resource,
+    policy,
+    session,
+  };
   const state = { calls: 0, approved: false };
   const pds = {
     start({ pickup, oauth }) {
@@ -102,6 +112,14 @@ function fixture() {
       pins: { ...pins, ...overrides },
       store: () => store,
       pds,
+      authority: {
+        publicKey: rp.publicKey,
+        attest: (challenge) =>
+          sign(null, Buffer.from(challenge), rp.privateKey).toString(
+            "base64url",
+          ),
+      },
+      dispatch: ({ session: received }) => received === session,
     });
   const chat = connect();
   const begin = () => chat.begin(host.pickup, oauth);
@@ -128,10 +146,11 @@ test("one proof and one pickup across instances, even concurrently", async () =>
       chat.collect(id, verifier),
       connect().collect(id, verifier),
     ]);
-    assert.deepEqual(
-      attempts.filter((r) => r.status === "fulfilled").map((r) => r.value),
-      [session],
-    );
+    const successes = attempts.filter((r) => r.status === "fulfilled");
+    assert.equal(successes.length, 1);
+    const cap = successes[0].value;
+    assert.equal(await cap.invoke("history"), true);
+    cap.close();
   });
   assert.equal(state.calls, 1);
   await assert.rejects(host.collect(chat.collect));
