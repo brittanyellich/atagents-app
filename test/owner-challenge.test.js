@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { hostApproval } from "../scripts/owner-challenge.mjs";
+import { ownerChallenge } from "../src/owner-challenge.js";
+import { expiringStore, nonce } from "../src/store.js";
+
+const sha = (x) => createHash("sha256").update(x).digest();
+const bytes = (x) => [...Buffer.from(x, "base64url")];
+const policy = "chat-participant-v1:list_rooms,start,history,send";
+function fixture() {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const owner = "did:plc:" + "a".repeat(24),
+    agent = "did:plc:" + "b".repeat(24);
+  const issuer = "https://pds.example",
+    client = "https://chat.example/client",
+    resource = "https://chat.example/mcp",
+    redirect = "https://chat.example/callback";
+  const pin = [...sha(publicKey.export({ type: "spki", format: "der" }))];
+  const pins = {
+    owner,
+    agent,
+    issuer,
+    client,
+    resource,
+    redirect,
+    publicKey,
+    receiptPin: nonce(),
+  };
+  const oauth = nonce(),
+    session = nonce(),
+    store = expiringStore(300000);
+  const host = hostApproval(pins, privateKey, oauth);
+  const result = { issuer, subject: agent, client, resource, policy, session };
+  const state = { calls: 0, approved: false };
+  const pds = {
+    start({ pickup, oauth }) {
+      const created = Math.floor(Date.now() / 1000),
+        expires = created + 300;
+      const terms = JSON.stringify({
+        pilot: { owner, agent, host_spki_sha256: pin },
+        client,
+        resource,
+        redirect,
+        policy,
+        id: bytes(nonce()),
+        pickup: bytes(pickup),
+        oauth_request: bytes(oauth),
+        incarnation: bytes(nonce()),
+        owner_epoch: "owner-epoch",
+        agent_epoch: "agent-epoch",
+        created,
+        expires,
+      });
+      const challenge = JSON.stringify({
+        domain: "agent-host-proof/v1",
+        issuer,
+        owner,
+        agent,
+        pin,
+        purpose: "ChatParticipant",
+        nonce: bytes(nonce()),
+        commitment: [...sha(terms)],
+        created,
+        expires,
+      });
+      state.digest = sha(terms).toString("base64url");
+      state.challenge = challenge;
+      return { challenge, terms };
+    },
+    verifyHost({ signature, digest }) {
+      return (
+        digest === state.digest &&
+        verify(
+          null,
+          Buffer.from(state.challenge),
+          publicKey,
+          Buffer.from(signature, "base64url"),
+        )
+      );
+    },
+    redeem(request) {
+      state.calls++;
+      assert.equal(request.digest, state.digest);
+      assert.equal(request.oauth, oauth);
+      assert.equal(
+        sha(Buffer.from(request.verifier, "base64url")).toString("base64url"),
+        host.pickup,
+      );
+      if (!state.approved) throw Error("No owner consent");
+      return { digest: state.digest, ...result };
+    },
+  };
+  const connect = (overrides = {}) =>
+    ownerChallenge({
+      pins: { ...pins, ...overrides },
+      store: () => store,
+      pds,
+    });
+  const chat = connect();
+  const begin = () => chat.begin(host.pickup, oauth);
+  return { chat, host, pds, begin, connect, pins, state, result, session };
+}
+
+test("one proof and one pickup across instances, even concurrently", async () => {
+  const { host, begin, chat, connect, state, session } = fixture();
+  const packet = await begin();
+  const signature = host.prove(packet);
+  assert.throws(() => host.prove(packet));
+  const proves = await Promise.allSettled([
+    chat.prove(packet.id, signature),
+    connect().prove(packet.id, signature),
+  ]);
+  assert.equal(proves.filter((r) => r.status === "fulfilled").length, 1);
+  await assert.rejects(chat.collect(packet.id, nonce()));
+  state.approved = true;
+  await host.collect(async (id, verifier) => {
+    await assert.rejects(
+      connect({ resource: "https://other.example" }).collect(id, verifier),
+    );
+    const attempts = await Promise.allSettled([
+      chat.collect(id, verifier),
+      connect().collect(id, verifier),
+    ]);
+    assert.deepEqual(
+      attempts.filter((r) => r.status === "fulfilled").map((r) => r.value),
+      [session],
+    );
+  });
+  assert.equal(state.calls, 1);
+  await assert.rejects(host.collect(chat.collect));
+});
+
+test("host rejects substituted intent even with a recomputed commitment", async () => {
+  const { host, begin } = fixture();
+  const packet = await begin();
+  for (const patch of [
+    { client: "https://other.example" },
+    { redirect: "https://other.example" },
+    { resource: "https://other.example" },
+    { policy: "admin" },
+    { pickup: bytes(nonce()) },
+    { oauth_request: bytes(nonce()) },
+  ]) {
+    const terms = JSON.stringify({ ...JSON.parse(packet.terms), ...patch });
+    const challenge = JSON.stringify({
+      ...JSON.parse(packet.challenge),
+      commitment: [...sha(terms)],
+    });
+    assert.throws(() => host.prove({ ...packet, terms, challenge }));
+  }
+  for (const patch of [
+    { issuer: "https://other.example" },
+    { owner: "other" },
+    { agent: "other" },
+    { purpose: "LegacyEnrollment" },
+    { pin: bytes(nonce()) },
+    { created: 1, expires: 301 },
+  ]) {
+    assert.throws(() =>
+      host.prove({
+        ...packet,
+        challenge: JSON.stringify({
+          ...JSON.parse(packet.challenge),
+          ...patch,
+        }),
+      }),
+    );
+  }
+  assert.throws(() => host.prove({ ...packet, terms: packet.terms + " " }));
+});
+
+test("wrong signature, wrong receipt key separation and swapped challenges fail closed", async () => {
+  const { chat, begin, host, pins, connect } = fixture();
+  const a = await begin(),
+    b = await begin();
+  await assert.rejects(chat.prove(b.id, host.prove(a)));
+  const receiptPin = sha(
+    pins.publicKey.export({ type: "spki", format: "der" }),
+  ).toString("base64url");
+  await assert.rejects(connect({ receiptPin }).begin(nonce(), nonce()));
+});
+
+test("failed redemption burns the ticket and wrong callback identity never activates", async () => {
+  for (const patch of [
+    null,
+    { subject: "other" },
+    { issuer: "other" },
+    { digest: nonce() },
+    { client: "other" },
+    { resource: "other" },
+    { policy: "admin" },
+  ]) {
+    const { chat, begin, host, state, result } = fixture();
+    const packet = await begin();
+    await chat.prove(packet.id, host.prove(packet));
+    if (patch) {
+      state.approved = true;
+      Object.assign(result, patch);
+    }
+    await host.collect(async (id, verifier) => {
+      await assert.rejects(chat.collect(id, verifier));
+      await assert.rejects(chat.collect(id, verifier));
+    });
+    assert.equal(state.calls, 1);
+  }
+});
+
+test("pickup keeps the original expiry even if proof arrives late", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1700000000000 });
+  const { chat, begin, host, state } = fixture();
+  const packet = await begin();
+  const signature = host.prove(packet);
+  t.mock.timers.tick(299000);
+  await chat.prove(packet.id, signature);
+  t.mock.timers.tick(1000);
+  state.approved = true;
+  await assert.rejects(host.collect(chat.collect));
+  assert.equal(state.calls, 0);
+});
