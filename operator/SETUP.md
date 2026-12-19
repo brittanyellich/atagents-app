@@ -27,8 +27,8 @@ The owner must be a local administrator with an ordinary login UID.
    privileged code. The script also checks the runtime recursively and rejects ACLs.
 2. Preview as an ordinary user. After security approval, the owner runs the
    second command from that same verified release. Replace alex and blue.
-   Enter a fresh unique host password only at the macOS account prompt.
-   Store it outside agent reach. Never enter it in a shell argument.
+   Type a long random host password only at the macOS account prompt.
+   Do not store it anywhere. The host never logs in interactively. Never enter it in a shell argument.
 
 ```sh
 cd /Library/AgentHosts/bluehost/release/operator
@@ -48,7 +48,24 @@ AGENT_HOST_PLAN_ONLY=1 /bin/sh ./setup-agent-host alex blue
    disable any incomplete account and reconcile manually before retrying.
    Never remove a key or group used by another host. No automatic rollback.
 
-Before release, test on a disposable Mac with two owners, shared-group reuse
+If SecureToken or FileVault exclusion fails, stop and have the administrator
+inspect the partial account before continuing. Never remove unlock access
+automatically. Require explicit Disabled true and RunAtLoad false booleans.
+
+## Evidence before first use
+
+Wait for owner approval to use the M1 before its final setup. Use throwaway
+accounts only, with no real Chat, PDS, pins or tailnet access. Record sanitized
+evidence on the PR. Erase All Content and Settings again before final use.
+
+- Capture member and nonmember dseditgroup output and exit codes, home
+  creation and ownership, SecureToken exclusion and FileVault exclusion.
+- Verify /Library traversal and a root-owned 0700 provisioning reservation.
+  Confirm the reservation does not break subsequent integrity checks.
+- Check launchctl print-disabled system for the disabled label. Repeat with
+  a changed plist template and confirm no unsafe job is installed.
+
+Test on that disposable Mac with two owners and two agents each, shared-group reuse
 for siblings, cross-owner denial, name collisions, ACLs, admin lookup failure,
 key recovery after interrupted setup and launchd permissions. Fixture tests
 exercise planning only. Initial provisioning and recovery stay Mac-only.
