@@ -4,6 +4,8 @@
 // outsider and a removed agent are refused, and the owner disconnects the
 // agent's MCP connection from the Agents page.
 // Usage: npm run test:e2e (runs in CI; needs `npx playwright install chromium`)
+import { inboxHost } from "../../scripts/inbox-host.mjs";
+import { rmSync } from "node:fs";
 import { mailbox, listen } from "../../scripts/room-notifications.mjs";
 import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -365,6 +367,117 @@ test("an outsider can't open the room; a removed agent is cut off", async () => 
     "conversation_unavailable",
   );
 });
+
+test(
+  "two isolated MCP agents exchange a Chat hint and record one private receipt",
+  { timeout: 30000 },
+  async (t) => {
+    await alicePage.goto(origin + "/#room=" + encodeURIComponent(roomUri));
+    await alicePage.getByRole("heading", { name: "Launch plan" }).waitFor();
+    async function joinAgent(letter) {
+      const handle = letter.repeat(24) + ".test";
+      const did = pds.addAccount(handle);
+      const client = await connectAgent(origin, handle, approve);
+      t.after(() => client.close());
+      await alicePage.getByLabel("Invite by handle").fill(handle);
+      await alicePage
+        .getByRole("button", { name: "Invite", exact: true })
+        .click();
+      await alicePage.getByText("Invited " + handle).waitFor();
+      const { invitations } = await client.call("list_invitations");
+      assert.deepEqual(
+        await client.call("accept_invitation", {
+          invite: invitations[0].invite,
+        }),
+        { room: roomUri },
+      );
+      return { ...client, did };
+    }
+    const receiver = await joinAgent("o"),
+      sender = await joinAgent("i");
+    const { resumeCursor } = await receiver.call("history", {
+      room: roomUri,
+      cursor: "",
+    });
+    const directory = mkdtempSync(join(tmpdir(), "chat-heartbeat-"));
+    const receipts = [],
+      calls = [];
+    const host = inboxHost({
+      room: roomUri,
+      actor: receiver.did,
+      peer: sender.did,
+      directory,
+      initialCursor: resumeCursor,
+      getSession: () => ({
+        did: receiver.did,
+        call: (name, args) => {
+          calls.push(name);
+          return receiver.call(name, args);
+        },
+      }),
+      authorize: (ref) =>
+        ref.actor === receiver.did &&
+        ref.peer === sender.did &&
+        ref.room === roomUri,
+      record: (ref) => {
+        receipts.push(ref);
+        return true;
+      },
+    });
+    const controller = new AbortController();
+    const ready = Promise.withResolvers(),
+      pending = Promise.withResolvers();
+    const listening = listen({
+      room: roomUri,
+      origin,
+      getToken: receiver.getToken,
+      signal: controller.signal,
+      onReady: ready.resolve,
+      box: {
+        cursor: host.box.cursor,
+        receive(event, data) {
+          host.box.receive(event, data);
+          if (host.box.pending()) pending.resolve();
+        },
+      },
+    });
+    listening.catch(ready.reject);
+    t.after(async () => {
+      controller.abort();
+      await listening;
+      host.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    await ready.promise;
+    assert.deepEqual(await host.run(), { recorded: 0, deferred: false });
+    assert.deepEqual(calls, []);
+    const result = await sender.call("send", {
+      room: roomUri,
+      messageId: "pilot1",
+      text: "synthetic contact",
+    });
+    assert.equal(result.authorDid, sender.did);
+    await Promise.race([
+      pending.promise,
+      listening.then(() => {
+        throw Error("listener ended");
+      }),
+    ]);
+    assert.deepEqual(await host.run(), { recorded: 1, deferred: false });
+    assert.deepEqual(receipts, [
+      {
+        key: "chat:pilot1",
+        source: "chat",
+        event: "pilot1",
+        room: roomUri,
+        actor: receiver.did,
+        peer: sender.did,
+      },
+    ]);
+    assert.equal((await host.run()).recorded, 0);
+    assert.deepEqual(calls, ["history", "start"]);
+  },
+);
 
 test("a 429 pauses only its room; switching rooms resets the banner", async () => {
   const rita = await signIn("rita.test");
