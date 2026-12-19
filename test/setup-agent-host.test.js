@@ -21,6 +21,8 @@ test("separate user, release, plist and receipt directory per agent, group per o
     "/Library/AgentReceipts-bluehost",
     "/Library/LaunchDaemons/chat.atagents.bluehost.plist",
     "/Library/AgentHosts/bluehost/release/operator/main.mjs",
+    "bluesend",
+    "blue-sendrefs",
   ]);
   assert.match(b.stdout, /alex-refs/);
   assert.doesNotMatch(b.stdout, /bluehost/);

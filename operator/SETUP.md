@@ -2,7 +2,7 @@
 
 Do not run on the pilot. Keep the existing irishost account and its manual
 runbook. No rollout is authorized. This installer provisions local storage,
-an Ed25519 key and an **unloaded** LaunchDaemon. It does not connect Chat.
+an isolated sender user, an Ed25519 key and an **unloaded** LaunchDaemon. It does not connect Chat.
 The current transport and QR still target Iris. Provisioned releases reject
 daemon and approval commands until a separate per-owner transport, verified
 DID binding, pins and approval flow are reviewed. Never load this plist yet.
@@ -27,7 +27,7 @@ The owner must be a local administrator with an ordinary login UID.
    privileged code. The script also checks the runtime recursively and rejects ACLs.
 2. Preview as an ordinary user. After security approval, the owner runs the
    second command from that same verified release. Replace alex and blue.
-   Type a long random host password only at the macOS account prompt.
+   Type a different long random password at each macOS account prompt for the host and sender.
    Do not store it anywhere. The host never logs in interactively. Never enter it in a shell argument.
 
 ```sh
@@ -40,7 +40,7 @@ AGENT_HOST_PLAN_ONLY=1 /bin/sh ./setup-agent-host alex blue
    private logs, public key fingerprint, plist and owner-only receipt group
    independently. Only the public SPKI is printed on stdout. The owner
    must verify and pin it against the correct agent before any activation.
-   Keep each host out of the receipt group. macOS files inherit the parent
+   Keep hosts and senders out of the owner receipt group. Use the per-agent sender group GID for the private host outbox. See RECEIPTS.md. macOS files inherit the parent
    directory group. Test this on the target volume before use. A different
    group must fail closed. The group sees opaque receipt references only.
 4. Existing accounts, homes, plists and reservations are never adopted.
