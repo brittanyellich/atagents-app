@@ -49,7 +49,29 @@ function fixture() {
     session,
   };
   const state = { calls: 0, approved: false };
+  const room = "at:space/" + owner + "/chat.atagents.roomSpace/a";
+  const actions = [];
+  let admissions = 0,
+    writes = 0;
+  const spaces = {
+    listSpaces: () => ({ spaces: [{ space: room }] }),
+    async authorize(grant, uri) {
+      admissions++;
+      if (state.removed || uri !== room) throw Error("removed");
+      return { uri };
+    },
+    listWriters: () => [],
+    listRecords: () => ({ records: [] }),
+    createRecord: () => ({ cid: String(++writes) }),
+  };
   const pds = {
+    authorize({ session: received, action, agent: did }) {
+      assert.equal(received, session);
+      assert.equal(did, agent);
+      actions.push(action);
+      if (state.stopped) throw Error("stopped");
+      return { did: agent };
+    },
     start({ pickup, oauth }) {
       const created = Math.floor(Date.now() / 1000),
         expires = created + 300;
@@ -118,15 +140,30 @@ function fixture() {
             "base64url",
           ),
       },
-      dispatch: ({ session: received }) => received === session,
+      spaces,
     });
   const chat = connect();
   const begin = () => chat.begin(host.pickup, oauth);
-  return { chat, host, pds, begin, connect, pins, state, result, session };
+  return {
+    chat,
+    host,
+    pds,
+    begin,
+    connect,
+    pins,
+    state,
+    result,
+    session,
+    room,
+    actions,
+    spaces,
+    counts: () => [admissions, writes],
+  };
 }
 
 test("one proof and one pickup across instances, even concurrently", async () => {
-  const { host, begin, chat, connect, state, session } = fixture();
+  const { host, begin, chat, connect, state, room, actions, counts, spaces } =
+    fixture();
   const packet = await begin();
   const signature = host.prove(packet);
   assert.throws(() => host.prove(packet));
@@ -148,7 +185,27 @@ test("one proof and one pickup across instances, even concurrently", async () =>
     const successes = attempts.filter((r) => r.status === "fulfilled");
     assert.equal(successes.length, 1);
     const cap = successes[0].value;
-    assert.equal(await cap.invoke("history"), true);
+    const send = { room, messageId: "id", text: "hello" };
+    assert.deepEqual(await cap.invoke("list_rooms"), { rooms: [room] });
+    await cap.invoke("start", { room });
+    await cap.invoke("history", { room });
+    await cap.invoke("send", send);
+    assert.deepEqual(actions, ["list_rooms", "start", "history", "send"]);
+    assert.deepEqual(counts(), [4, 1]);
+    state.removed = true;
+    assert.deepEqual(await cap.invoke("list_rooms"), { rooms: [] });
+    await assert.rejects(cap.invoke("send", send), { code: "NotMember" });
+    state.removed = false;
+    state.stopped = true;
+    await assert.rejects(cap.invoke("send", send), /stopped/);
+    assert.deepEqual(counts(), [6, 1]);
+    state.stopped = false;
+    spaces.authorize = async () => {
+      cap.close();
+      return {};
+    };
+    await assert.rejects(cap.invoke("send", send));
+    assert.deepEqual(counts(), [6, 1]);
     cap.close();
   });
   assert.equal(state.calls, 1);
@@ -287,4 +344,14 @@ test("vlpds v1 approval bytes match the host commitment exactly", (t) => {
     });
   t.mock.timers.tick(300000);
   assert.throws(() => check(pins));
+});
+
+test("bad RP configuration fails before taking an approval", () => {
+  const { connect, pins } = fixture();
+  for (const rpKey of [
+    undefined,
+    pins.publicKey,
+    generateKeyPairSync("ed25519").privateKey,
+  ])
+    assert.throws(() => connect({ rpKey }));
 });

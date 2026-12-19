@@ -9,6 +9,18 @@ function requireLease(ok) {
   if (!ok) throw Error("Chat authority unavailable");
 }
 
+export function validateRpKey(pins) {
+  const publicKey = pins.rpKey;
+  requireLease(
+    publicKey?.type === "public" &&
+      publicKey.asymmetricKeyType === "ed25519" &&
+      !publicKey.equals(pins.publicKey) &&
+      hash(publicKey.export({ type: "spki", format: "der" })) !==
+        pins.receiptPin,
+  );
+  return publicKey;
+}
+
 export async function participant({
   authority,
   binding,
@@ -19,14 +31,9 @@ export async function participant({
   dispatch,
 }) {
   const { attest } = authority ?? {};
-  const publicKey = pins.rpKey;
+  const publicKey = validateRpKey(pins);
   requireLease(
-    publicKey?.type === "public" &&
-      publicKey.asymmetricKeyType === "ed25519" &&
-      !publicKey.equals(pins.publicKey) &&
-      hash(publicKey.export({ type: "spki", format: "der" })) !==
-        pins.receiptPin &&
-      typeof epoch === "string" &&
+    typeof epoch === "string" &&
       /^[A-Za-z0-9_-]{43}$/.test(epoch) &&
       Buffer.from(epoch, "base64url").toString("base64url") === epoch &&
       typeof dispatch === "function" &&
