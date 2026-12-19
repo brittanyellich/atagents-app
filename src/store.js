@@ -43,6 +43,12 @@ export function expiringStore(ttl, max = 4096) {
         throw error;
       }
     },
+    compare(key, expected, next) {
+      if (!expected || store.get(key) !== expected) return false;
+      if (next === null) store.del(key);
+      else store.set(key, next);
+      return true;
+    },
     take(key) {
       const value = store.get(key);
       entries.delete(key);
