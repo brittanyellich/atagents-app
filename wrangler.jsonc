@@ -6,7 +6,13 @@
   "routes": [{ "pattern": "atagents.chat", "custom_domain": true }],
   "preview_urls": false,
   // Workers Logs, including the container's stdout and stderr.
-  "observability": { "enabled": true, "logs": { "invocation_logs": true } },
+  // OAuth callbacks include code, state and iss. Keep request paths for
+  // diagnostics while redacting query values in Workers logs and traces.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "invocation_logs": true },
+  },
   "vars": {
     "APP_ORIGIN": "https://atagents.chat",
   },

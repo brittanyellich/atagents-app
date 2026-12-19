@@ -88,3 +88,18 @@ previous version. Durable Object data (sessions, MCP connections, invitations)
 is kept across deploys and rollbacks. Room data lives in users' Spaces, not
 here.
 Rollback does not detach the custom domain.
+
+## OAuth logging and token handling
+
+Keep `observability.redact_query_string` enabled for every environment. The
+callback URL can contain `code`, `state` and `iss`. On an approved rollout,
+verify with synthetic query values that invocation logs hide them. Check
+upstream PDS logs and any other log sinks separately. This setting cannot
+remove historical entries or sanitize application log messages.
+
+For the proposed Iris phone pilot, the trusted host receives plain bearer
+Chat access and refresh tokens. Anyone holding a valid bearer token can use
+it. Keep both in host memory and out of prompts, links and logs. The PDS
+DPoP keys stay in Chat's encrypted OAuth session storage. The host signing
+key authenticates the approval request. It does not bind the bearer tokens
+to the host.
