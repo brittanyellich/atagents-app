@@ -58,6 +58,7 @@ export async function listen({
   room,
   box,
   getToken,
+  sessionFetch,
   signal,
   origin = "https://atagents.chat",
   onReady = () => {},
@@ -71,8 +72,9 @@ export async function listen({
   url.search = new URLSearchParams({ room, hints: "1" });
   let backoff = 2000;
   while (!signal?.aborted) {
-    const token = await getToken();
-    if (!token) throw Error("Chat sign-in required");
+    // A trusted transport can attach credentials without returning them here.
+    const token = sessionFetch ? undefined : await getToken();
+    if (!sessionFetch && !token) throw Error("Chat sign-in required");
     const cursor = box.cursor();
     const timeout = new AbortController();
     let timer;
@@ -83,13 +85,13 @@ export async function listen({
     let wait = 0;
     try {
       reset();
-      const res = await fetch(url, {
+      const res = await (sessionFetch ?? fetch)(url, {
         redirect: "error",
         signal: signal
           ? AbortSignal.any([signal, timeout.signal])
           : timeout.signal,
         headers: {
-          authorization: "Bearer " + token,
+          ...(token ? { authorization: "Bearer " + token } : {}),
           accept: "text/event-stream",
           ...(cursor ? { "last-event-id": cursor } : {}),
         },
