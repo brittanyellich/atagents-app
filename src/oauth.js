@@ -5,6 +5,7 @@ import { NodeOAuthClient } from "@atproto/oauth-client-node";
 import { isValidDid, isValidHandle } from "@atproto/syntax";
 import { createIdentity } from "./identity.js";
 import { CLIENT_SCOPE, missingScopes, SPACE_TYPE } from "./scopes.js";
+import { boundStore, prepareConnection } from "./participant-binding.js";
 import { expiringStore } from "./store.js";
 
 // A failed OAuth return. `detail` holds raw values; only the allowlisting in
@@ -115,6 +116,22 @@ export function sealedStore(inner, key, { acceptLegacy = true } = {}) {
     }
   };
   return {
+    async snapshot(name) {
+      const raw = await inner.get(name);
+      if (raw?.sealed !== SEALED)
+        throw Error("Participant connection unavailable");
+      const value = open(name, raw);
+      if (!value) throw Error("Participant connection unavailable");
+      return {
+        value,
+        replace: (next) =>
+          inner.compare(
+            name,
+            raw,
+            next === undefined ? null : seal(name, next),
+          ),
+      };
+    },
     get: async (name) => open(name, await inner.get(name)),
     set: (name, value) => inner.set(name, seal(name, value)),
     del: (name) => inner.del(name),
@@ -143,8 +160,9 @@ export function createAtproto(
   // The OAuth client keys sessions by DID, so each purpose (sign-in, owner
   // setup, one room) gets its own client over a prefixed session store. A
   // room grant can then never replace another room's or the owner's grant.
-  function client(purpose) {
-    if (!clients.has(purpose)) {
+  function client(purpose, bound) {
+    const cache = bound ? new Map() : clients;
+    if (!cache.has(purpose)) {
       // A grant for the old Space type cannot authorize a roomSpace. Keep
       // ordinary sign-in sessions intact and request fresh room consent.
       const prefix =
@@ -153,7 +171,7 @@ export function createAtproto(
         purpose.startsWith("iris:")
           ? purpose + "|" + SPACE_TYPE + "|"
           : purpose + "|";
-      clients.set(
+      cache.set(
         purpose,
         new NodeOAuthClient({
           clientMetadata: metadata,
@@ -161,7 +179,7 @@ export function createAtproto(
           fetch: local ? fetch : oauthFetch,
           ...(local && { allowHttp: true, identityResolver: local }),
           stateStore: state,
-          sessionStore: {
+          sessionStore: bound ?? {
             get: (did) => sessions.get(prefix + did),
             set: (did, value) => sessions.set(prefix + did, value),
             del: (did) => sessions.del(prefix + did),
@@ -181,7 +199,7 @@ export function createAtproto(
         }),
       );
     }
-    return clients.get(purpose);
+    return cache.get(purpose);
   }
   const base = client("signin");
 
@@ -236,6 +254,34 @@ export function createAtproto(
       if (missing.length)
         throw authError("scope", { missingCount: missing.length });
       return { did: session.did, purpose: requested.purpose, scope };
+    },
+    participantCommitment: (connection) =>
+      prepareConnection(sessions, connection),
+    async restoreBound({ id, agent, issuer, oauth }) {
+      try {
+        const exact = boundStore(sessions, { id, agent, issuer, oauth });
+        const session = await client(id, exact).restore(agent);
+        const live = async () => {
+          const { tokenSet } = await exact.get(agent);
+          if (Date.parse(tokenSet.expires_at) <= Date.now()) throw Error();
+        };
+        await live();
+        return Object.freeze({
+          did: agent,
+          async fetchHandler(path, init) {
+            try {
+              await live();
+              const response = await session.fetchHandler(path, init);
+              await live();
+              return response;
+            } catch {
+              throw Error("Participant connection unavailable");
+            }
+          },
+        });
+      } catch {
+        throw Error("Participant connection unavailable");
+      }
     },
     restore: (purpose, did) => client(purpose).restore(did),
   };

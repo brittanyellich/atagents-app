@@ -265,3 +265,35 @@ test("approval proof and pickup each have one winner across container and DO res
     db.close();
   }
 });
+
+test("competing encrypted participant rotations cannot overwrite a new session", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { cloudStore } = await import("../src/cloud-store.js");
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query, ...args) {
+      const rows = db.prepare(query).all(...args);
+      return { toArray: () => rows };
+    },
+  };
+  const s = cloudStore(
+    "pds-sessions",
+    300000,
+    (url, init) =>
+      new OAuthState({ storage: { sql } }, {}).fetch(new Request(url, init)),
+    "synthetic",
+  );
+  const row = (data) => ({ sealed: "aes-256-gcm/v1", data });
+  try {
+    await s.set("key", row("one"));
+    const a = await s.get("key"),
+      b = await s.get("key");
+    assert.equal(await s.compare("key", a, row("two")), true);
+    assert.equal(await s.compare("key", b, null), false);
+    assert.deepEqual(await s.get("key"), row("two"));
+    assert.equal(await s.compare("key", row("two"), null), true);
+    assert.equal(await s.compare("key", a, row("three")), false);
+  } finally {
+    db.close();
+  }
+});

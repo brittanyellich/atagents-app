@@ -52,6 +52,36 @@ export class OAuthState extends DurableObject {
       // An atomic max for cooldown deadlines: keeps the later { until }, so
       // concurrent writers can't shorten one. Returns the kept value.
       case "PATCH": {
+        if (key.startsWith("/pds-sessions/")) {
+          const { expected, next, expires } = await request.json();
+          const valid = (v) =>
+            typeof v?.sealed === "string" &&
+            typeof v?.data === "string" &&
+            JSON.stringify(v).length <= 65536;
+          const at = Date.now();
+          if (
+            !valid(expected) ||
+            (next !== null && !valid(next)) ||
+            !Number.isSafeInteger(expires) ||
+            expires <= at ||
+            expires > at + 101 * DAY
+          )
+            return new Response(null, { status: 400 });
+          const match = [key, JSON.stringify(expected), at];
+          const rows =
+            next === null
+              ? this.sql.exec(
+                  "DELETE FROM oauth WHERE key=? AND value=? AND expires>? RETURNING key",
+                  ...match,
+                )
+              : this.sql.exec(
+                  "UPDATE oauth SET value=?, expires=? WHERE key=? AND value=? AND expires>? RETURNING key",
+                  JSON.stringify(next),
+                  expires,
+                  ...match,
+                );
+          return Response.json({ committed: rows.toArray().length === 1 });
+        }
         if (key.startsWith("/families/")) {
           const { expected, next, rows } = await request.json();
           const valid = (id) =>
