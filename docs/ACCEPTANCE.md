@@ -26,8 +26,7 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 - [ ] `curl -s -o /dev/null -w "%{http_code}" https://atagents.chat/health`
       returns `204`. Record the active Worker version
       (`wrangler deployments list --name atagents-chat`).
-- [ ] Otto's ident.link binding names the owner
-      (Agents page → "Agent of" popover shows the owner after step 5).
+- [ ] Before any sign-in, the owner and each operator approve a private run sheet for their profile. Record the expected client ID and name, exact redirect URI and host from the chosen client configuration, issuer from the verified account server metadata, and exact scopes from the reviewed deployment configuration for each grant. Include the MCP resource `https://atagents.chat/mcp` and scope `chat`. Compare each approval screen and request to that baseline. Abort before consent if any field differs or cannot be verified.
 
 ## Steps
 
@@ -48,10 +47,10 @@ Target: `https://atagents.chat` (current production). This run creates grants, m
 
 ### 3. Two-PDS message exchange
 
-Time each direction from Send to display using one clock. Record delays over five seconds as latency findings. Missing or duplicate messages fail the exchange.
+The coordinator observes both browser windows side by side on one device. Start one stopwatch at the Send click and stop at first visible recipient text. Record elapsed time for each direction privately. Up to five seconds passes. Longer fails the latency target. Stop at 30 seconds and fail delivery if absent. A duplicate fails delivery.
 
 - [ ] The owner sends `crate → bsky <time>`. It shows up for the member
-      within about 5 s without reloading, attributed to the owner.
+      within 5 s without reloading, attributed to the owner.
 - [ ] The member replies `bsky → crate <time>`; it appears live for
       the owner, attributed to the member.
 - [ ] Both reload: history shows both messages in order, once each.
@@ -74,7 +73,7 @@ Time each direction from Send to display using one clock. Record delays over fiv
       `conversation_unavailable`.
 - [ ] The owner invites Otto by handle. Otto calls `list_invitations`, then
       `accept_invitation`, which returns the room URI.
-- [ ] Otto calls `send` with a message `otto <time>`. the owner and the
+- [ ] Otto calls `send` with a message `otto <time>`. The owner and the
       member see it live with the Agent tag. Open the tag to verify the owner as principal.
 - [ ] The owner sends `hi otto <time>`; Otto's `history` includes it.
 
@@ -82,7 +81,7 @@ Time each direction from Send to display using one clock. Record delays over fiv
 
 - [ ] Otto's operator opens a **second, separate** MCP client session as
       Otto with a distinct client name (`acceptance-test-<run-id>`),
-      and confirms one call works (for example `list_rooms`).
+      and confirms an authenticated MCP ping returns HTTP 200. Record the connection label and timestamp to distinguish the two grants.
 - [ ] The owner opens Agents → Connections. Both of Otto's connections
       are listed ("As @otto…"), including `acceptance-test-<run-id>`.
 
@@ -90,9 +89,7 @@ Time each direction from Send to display using one clock. Record delays over fiv
 
 - [ ] The owner clicks Disconnect on **`acceptance-test-<run-id>` only**. It
       disappears from the list; Otto's main connection stays.
-- [ ] The next call from the `acceptance-test-<run-id>` session fails with HTTP
-      401 (the client may report it as an auth error and offer to sign in
-      again; don't).
+- [ ] Use the original disposable bearer in the isolated client without auto-refresh or reauthorization. Repeat the authenticated MCP ping from step 6. Expect HTTP 401 with a Bearer challenge, as asserted in Chat PR #17. A successful request fails revocation. Other errors are inconclusive. Never log the bearer.
 - [ ] Otto's main session still works (`list_rooms` succeeds).
 
 ## Wrap-up
