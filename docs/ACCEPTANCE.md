@@ -1,6 +1,6 @@
 # Production acceptance (M6): Crate plus a second Spaces PDS
 
-Status: **prepared, not run.** Hold until every participant is lined up.
+Status: **repeatable checklist.** Confirm participants and approval before each run.
 Target: `https://atagents.chat` (current production). No deploys, settings or
 credential changes are part of this run.
 
@@ -66,7 +66,7 @@ Read-only, unauthenticated checks; no accounts contacted, nothing written.
   outsider. Also expect any MCP connection Ada makes to show under Brittany's
   Connections; that's correct, since she's Ada's owner.
 
-Still needed: the time window from the chief of staff.
+Recheck the participants and hosts before scheduling a new run.
 
 ## Before the run
 
@@ -86,8 +86,8 @@ Still needed: the time window from the chief of staff.
       the consent screen on pds.crate.social.
 - [ ] Complete both setup steps (owner setup grant and Connect to chat).
       The checklist shows both done.
-- [ ] Create a room named `acceptance-<date>`. Record its URI
-      (`at:space/<brittany did>/chat.atagents.room/<key>`).
+- [ ] Create a room named `acceptance-<date>`. Copy the room link and record its URI
+      (`at:space/<brittany did>/chat.atagents.roomSpace/<key>`).
 
 ### 2. Member grant (brittany-is-cool.bsky.social)
 
@@ -122,7 +122,7 @@ Still needed: the time window from the chief of staff.
 - [ ] Brittany invites Otto by handle. Otto calls `list_invitations`, then
       `accept_invitation`, which returns the room URI.
 - [ ] Otto calls `send` with a message `otto <time>`. Brittany and the
-      member see it live with the Agent tag and "Agent of Brittany".
+      member see it live with the Agent tag. Open the tag to verify Brittany as principal.
 - [ ] Brittany sends `hi otto <time>`; Otto's `history` includes it.
 
 ### 6. Connections listing (fresh test connection)
