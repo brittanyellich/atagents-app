@@ -88,7 +88,7 @@ as_iris_host /bin/sh -c 'umask 077 && set -C && cat > /Users/irishost/pins.json'
 
 ## Load and approve
 
-Before setup and every approval, run the following in the trusted local
+After pinning the owner below and before every approval, run the following in the trusted local
 Terminal. Install the reviewed preflight from a root-controlled copy only.
 Do not run code from an agent workspace as root. Stop on any failure.
 Tool warnings require typing ACKNOWLEDGE MAIN MAC. This exception applies

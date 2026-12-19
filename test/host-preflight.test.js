@@ -37,21 +37,29 @@ test("include files, effective policy, labels, Homebrew and lookup errors", () =
     read: () => "root ALL=(ALL) ALL",
     stat: (p) =>
       p.includes("sudoers")
-        ? { uid: 0, mode: 0o440, isFile: () => true }
+        ? { uid: 0, mode: 0o440, isDirectory: () => true, isFile: () => true }
         : undefined,
-    command: () => "PASSWD: ALL",
+    command: (p) => (p.endsWith("find") ? "" : "PASSWD: ALL"),
   };
   inspect("alex", false, io);
+  assert.throws(() => inspect("alex", true, io, ack));
   for (const change of [
-    { command: () => "NOPASSWD: ALL" },
+    { command: (p) => (p.endsWith("find") ? "" : "NOPASSWD: ALL") },
+    { command: () => "/private/etc/sudoers.d" },
+    {
+      stat: (p) =>
+        p.endsWith("sudoers.d")
+          ? { uid: 0, mode: 0o777, isDirectory: () => true }
+          : io.stat(p),
+    },
     {
       entries: (p) => (p.endsWith("sudoers.d") ? ["extra"] : []),
       read: (p) => (p.endsWith("extra") ? "!authenticate" : "safe"),
     },
     {
       entries: (p) => (p.endsWith("LaunchAgents") ? ["x.plist"] : []),
-      stat: () => ({ uid: 0, isFile: () => true }),
-      command: (p) => (p.endsWith("plutil") ? "ai.paseo" : "safe"),
+      stat: () => ({ uid: 0, isDirectory: () => true, isFile: () => true }),
+      command: (p) => (p.endsWith("plutil") ? "ai.paseo" : io.command(p)),
     },
     {
       stat: (p) =>

@@ -47,6 +47,29 @@ export function inspect(
   ack = () => false,
 ) {
   if (!/^[a-z][a-z0-9]{0,23}$/.test(owner)) fail();
+  function trust(path, dir = false) {
+    const s = io.stat(path);
+    if (
+      !s ||
+      !(dir ? s.isDirectory() : s.isFile()) ||
+      s.uid !== 0 ||
+      s.mode & 0o022 ||
+      io.command("/usr/bin/find", [path, "-prune", "-acl", "-print"])
+    )
+      fail();
+  }
+  if (pilot) {
+    if (import.meta.filename !== "/Library/IrisHost/preflight.mjs") fail();
+    trust("/Library/IrisHost", true);
+    trust(import.meta.filename);
+    trust("/Library/IrisHost/owner");
+    if (
+      io.read("/Library/IrisHost/owner") !==
+      owner + ":" + io.command("/usr/bin/id", ["-u", owner]) + "\n"
+    )
+      fail();
+  }
+  if (io.stat("/private/etc/sudoers.d")) trust("/private/etc/sudoers.d", true);
   const policy = [];
   for (const path of [
     "/private/etc/sudoers",
@@ -54,8 +77,7 @@ export function inspect(
       .entries("/private/etc/sudoers.d")
       .map((x) => "/private/etc/sudoers.d/" + x),
   ]) {
-    const s = io.stat(path);
-    if (!s?.isFile() || s.uid !== 0 || s.mode & 0o022) fail();
+    trust(path);
     const text = io.read(path);
     if (!text.trim() && path !== "/private/etc/sudoers") continue;
     policy.push(text);
