@@ -211,3 +211,57 @@ test("expired claim removed on use without reviving spent token", async () => {
   await assert.rejects(open().get(agent));
   assert.equal(await store.get(name), undefined);
 });
+
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { commitment } from "../src/participant-binding.js";
+test("shared compact commitment with RFC 7638 P-256 thumbprint", () => {
+  const v = JSON.parse(
+    readFileSync(
+      new URL("./fixtures/participant-commitment-v1.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const hash = (x) => createHash("sha256").update(x).digest("base64url");
+  assert.equal(hash(JSON.stringify(v.jwk)), v.jkt);
+  assert.equal(
+    JSON.stringify([
+      "chat-participant-connection/v1",
+      v.id,
+      v.agent,
+      v.issuer,
+      v.jkt,
+    ]),
+    v.bytes,
+  );
+  assert.equal(hash(v.bytes), v.oauth);
+  // Synthetic public generator point. Scalar one is for this fixture only.
+  const d = Buffer.alloc(32);
+  d[31] = 1;
+  assert.equal(
+    commitment(v.id, v.agent, v.issuer, {
+      dpopJwk: { ...v.jwk, d: d.toString("base64url") },
+    }),
+    v.oauth,
+  );
+});
+test("undated claims are retired and caller cancellation survives the deadline", async () => {
+  const { store, opts, agent, name, open } = await fixture();
+  let signal;
+  const wrapper = await restoreParticipant(store, opts, async () => ({
+    fetchHandler: async (_, init) => {
+      signal = init.signal;
+    },
+  }));
+  const caller = new AbortController();
+  await wrapper.fetchHandler("/xrpc/com.atproto.space.getRecord", {
+    method: "GET",
+    signal: caller.signal,
+  });
+  assert.notEqual(signal, caller.signal);
+  caller.abort();
+  assert.equal(signal.aborted, true);
+  await store.set(name, { claim: "undated" });
+  await assert.rejects(open().get(agent));
+  assert.equal(await store.get(name), undefined);
+});
