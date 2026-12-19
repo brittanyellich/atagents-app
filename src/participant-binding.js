@@ -24,6 +24,11 @@ export function connectionName(id, agent) {
 export function commitment(id, agent, issuer, row) {
   try {
     connectionName(id, agent);
+    requireBinding(
+      typeof issuer === "string" &&
+        issuer.startsWith("https://") &&
+        new URL(issuer).origin === issuer,
+    );
     const jwk = row.dpopJwk;
     const { crv, kty, x, y } = createPublicKey(
       createPrivateKey({ key: jwk, format: "jwk" }),

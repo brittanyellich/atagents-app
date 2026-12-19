@@ -94,3 +94,20 @@ test("rotation preserves binding and cannot overwrite a disconnect or replacemen
   await assert.rejects(b.del(agent));
   assert.deepEqual(await store.get(name), replacement);
 });
+test("an absent or noncanonical issuer cannot form a commitment", async () => {
+  const { store, row, name, opts } = await fixture();
+  for (const issuer of [
+    undefined,
+    null,
+    "",
+    "http://pds.example",
+    "https://user@pds.example",
+    "https://pds.example/path",
+  ]) {
+    await store.set(name, {
+      ...row,
+      tokenSet: { ...row.tokenSet, iss: issuer, aud: issuer },
+    });
+    await assert.rejects(prepareConnection(store, { ...opts, issuer }));
+  }
+});
