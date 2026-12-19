@@ -78,12 +78,14 @@ function fixture() {
     receiptPin,
     receiptCertificate,
   };
+  const connectionId = "iris:" + nonce();
   const oauth = nonce(),
     session = nonce(),
     store = expiringStore(300000);
   const host = hostApproval(pins, privateKey, oauth);
   const rp = generateKeyPairSync("ed25519");
   const result = {
+    oauth,
     epoch: nonce(),
     issuer,
     subject: agent,
@@ -92,7 +94,7 @@ function fixture() {
     policy,
     session,
   };
-  const state = { calls: 0, approved: false };
+  const state = { calls: 0, approved: false, restores: 0, oauth };
   const room = "at:space/" + owner + "/chat.atagents.roomSpace/a";
   const actions = [];
   let admissions = 0,
@@ -114,7 +116,7 @@ function fixture() {
       assert.equal(did, agent);
       actions.push(action);
       if (state.stopped) throw Error("stopped");
-      return { did: agent };
+      return { did: agent, oauth, expiresAt: Date.now() + 60000 };
     },
     start({ pickup, oauth }) {
       const created = Math.floor(Date.now() / 1000),
@@ -178,6 +180,20 @@ function fixture() {
       pins: { ...pins, rpKey: rp.publicKey, ...overrides },
       store: () => store,
       tickets: store,
+      connectionId,
+      atproto: {
+        participantCommitment: () => state.oauth,
+        restoreBound: async (binding) => {
+          state.restores++;
+          assert.deepEqual(binding, {
+            id: connectionId,
+            agent,
+            issuer,
+            oauth: state.oauth,
+          });
+          return { did: agent };
+        },
+      },
       pds,
       authority: {
         attest: (challenge) =>
@@ -241,9 +257,11 @@ test("one proof and one pickup across instances, even concurrently", async () =>
     assert.deepEqual(await cap.invoke("list_rooms"), { rooms: [] });
     await assert.rejects(cap.invoke("send", send), { code: "NotMember" });
     state.removed = false;
+    const restored = state.restores;
     state.stopped = true;
     await assert.rejects(cap.invoke("send", send), /stopped/);
     assert.deepEqual(counts(), [6, 1]);
+    assert.equal(state.restores, restored);
     state.stopped = false;
     spaces.authorize = async () => {
       cap.close();
@@ -305,6 +323,10 @@ test("wrong signature, wrong receipt key separation and swapped challenges fail 
     pins.publicKey.export({ type: "spki", format: "der" }),
   ).toString("base64url");
   assert.throws(() => connect({ receiptPin }));
+  assert.throws(
+    () => connect({ rpKey: new X509Certificate(receiptCertificate).publicKey }),
+    /Chat approval unavailable/,
+  );
   assert.throws(() => connect({ receiptCertificate: senderCert() }));
   assert.throws(() => connect({ receiptCertificate: undefined }));
 });
@@ -312,6 +334,7 @@ test("wrong signature, wrong receipt key separation and swapped challenges fail 
 test("failed redemption burns the ticket and wrong callback identity never activates", async () => {
   for (const patch of [
     null,
+    { oauth: nonce() },
     { subject: "other" },
     { issuer: "other" },
     { digest: nonce() },
@@ -401,4 +424,41 @@ test("bad RP configuration fails before taking an approval", () => {
     generateKeyPairSync("ed25519").privateKey,
   ])
     assert.throws(() => connect({ rpKey }));
+});
+
+test("replacement at pickup burns approval and malformed certificate errors are generic", async () => {
+  const { chat, host, begin, state, connect } = fixture();
+  assert.throws(
+    () => connect({ receiptCertificate: "invalid certificate" }),
+    /^Error: Chat approval unavailable$/,
+  );
+  const packet = await begin();
+  await chat.prove(packet.id, host.prove(packet));
+  state.approved = true;
+  state.oauth = nonce();
+  await assert.rejects(host.collect(chat.collect));
+  assert.equal(state.restores, 0);
+});
+test("a lost response after commit can retry only the same message under the same id", async () => {
+  const { chat, host, begin, state, room, spaces } = fixture();
+  const packet = await begin();
+  await chat.prove(packet.id, host.prove(packet));
+  state.approved = true;
+  const cap = await host.collect(chat.collect);
+  const rows = new Map();
+  spaces.createRecord = async (_s, _r, _c, id, row) => {
+    if (rows.has(id))
+      throw Object.assign(Error(), { error: "RecordAlreadyExists" });
+    rows.set(id, { cid: "test", value: row });
+    throw Error("lost response");
+  };
+  spaces.getOwnRecord = async (_s, _r, _c, id) => rows.get(id);
+  const input = { room, messageId: "m1", text: "test" };
+  await assert.rejects(cap.invoke("send", input));
+  assert.equal((await cap.invoke("send", input)).cid, "test");
+  await assert.rejects(cap.invoke("send", { ...input, text: "different" }), {
+    code: "IdempotencyConflict",
+  });
+  assert.equal(rows.size, 1);
+  cap.close();
 });
