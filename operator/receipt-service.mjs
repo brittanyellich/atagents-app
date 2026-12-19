@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { rejectAcl } from "./receipt-acl.mjs";
 import { userInfo } from "node:os";
 import { isIPv4 } from "node:net";
 import {
@@ -23,6 +24,7 @@ import {
 process.umask(0o077);
 const { username, homedir, uid } = userInfo();
 function checked(path, user, mode, dir = false) {
+  rejectAcl(path);
   const s = lstatSync(path);
   requireSafe(
     s.uid === user &&
@@ -98,6 +100,7 @@ function main() {
     ? "/Library/AgentReceipts-" + agent + "host"
     : "/Library/AgentQueue-" + username;
   function verify() {
+    checked(root, 0, 0o755, true);
     checked(file, 0, 0o644);
     requireSafe(readFileSync(file, "utf8") === raw);
     const writer = sender ? cfg.hostUid : uid;

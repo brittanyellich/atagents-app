@@ -45,6 +45,7 @@ export function inspect(
   pilot,
   io = { entries, stat, command, read: (p) => readFileSync(p, "utf8") },
   ack = () => false,
+  collector = false,
 ) {
   if (!/^[a-z][a-z0-9]{0,23}$/.test(owner)) fail();
   function trust(path, dir = false) {
@@ -57,6 +58,16 @@ export function inspect(
       io.command("/usr/bin/find", [path, "-prune", "-acl", "-print"])
     )
       fail();
+  }
+  if (collector) {
+    if (
+      pilot ||
+      !/^\/Library\/AgentHosts\/[a-z][a-z0-9]{0,23}recv\/release\/operator\/preflight\.mjs$/.test(
+        import.meta.filename,
+      )
+    )
+      fail();
+    trust(import.meta.filename);
   }
   if (pilot) {
     if (import.meta.filename !== "/Library/AgentOperator/preflight.mjs") fail();
@@ -156,7 +167,7 @@ export function inspect(
       hits.add("Homebrew");
   }
   if (hits.size) console.error("Host tooling detected:", [...hits].join(", "));
-  evaluate(policy, [...hits], pilot, ack);
+  evaluate(policy, [...hits], pilot || collector, ack);
 }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
@@ -166,17 +177,23 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       process.getuid() !== 0 ||
       !process.stdin.isTTY ||
       !process.stderr.isTTY ||
-      !["pilot", "dedicated"].includes(mode) ||
+      !["pilot", "dedicated", "collector"].includes(mode) ||
       process.argv.length !== 4
     )
       fail();
-    inspect(owner, mode === "pilot", undefined, () => {
-      console.error(
-        "Only on the main Mac pilot, type ACKNOWLEDGE MAIN MAC to continue.",
-      );
-      const buf = Buffer.alloc(64);
-      return buf.toString("utf8", 0, readSync(0, buf)).trimEnd();
-    });
+    inspect(
+      owner,
+      mode === "pilot",
+      undefined,
+      () => {
+        console.error(
+          "Only on an approved workstation, type ACKNOWLEDGE MAIN MAC to continue.",
+        );
+        const buf = Buffer.alloc(64);
+        return buf.toString("utf8", 0, readSync(0, buf)).trimEnd();
+      },
+      mode === "collector",
+    );
   } catch {
     console.error(
       "Preflight blocked. Inspect sudo policy, local tools and permissions manually.",
