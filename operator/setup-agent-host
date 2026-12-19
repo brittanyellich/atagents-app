@@ -9,7 +9,9 @@ valid() {
   [ "${#1}" -le 24 ]
 }
 mode=dedicated
-if [ "${1:-}" = --collector ]; then mode=collector; shift; fi
+audit=no
+if [ "${1:-}" = --verify-collector ]; then mode=collector; audit=yes; shift; fi
+if [ "$audit" = no ] && [ "${1:-}" = --collector ]; then mode=collector; shift; fi
 [ "$#" = 2 ] && valid "$1" && valid "$2" || fail 'expected owner and agent short names'
 owner=$1 agent=$2
 host=${agent}host group=${owner}-refs sender=${agent}send sendgroup=${agent}-sendrefs
@@ -51,6 +53,36 @@ trusted() (
   listing=$(ls -lde "$1")
   [ "$(printf '%s\n' "$listing" | wc -l)" -eq 1 ] || fail 'unexpected ACL'
 )
+check_account_restrictions() {
+membership=$(dseditgroup -o checkmember -m "$host" admin) || [ "$?" = 64 ] || fail 'admin lookup'
+case "$membership" in "no $host is NOT a member of admin"*) ;; *) fail 'admin exclusion';; esac
+[ "$(dscl . -read "/Users/$host" UserShell)" = 'UserShell: /usr/bin/false' ] || fail 'interactive shell'
+}
+check_boot_access() {
+  token=$(sysadminctl -secureTokenStatus "$host" 2>&1) || fail 'SecureToken lookup'
+  case "$token" in
+    *'
+'*) fail 'ambiguous SecureToken status';;
+    "Secure token is DISABLED for user $host"|*" sysadminctl["*"] Secure token is DISABLED for user $host") ;;
+    *) fail 'SecureToken exclusion unconfirmed';;
+  esac
+  guid=$(dscl . -read "/Users/$host" GeneratedUID) || fail 'host UUID lookup'
+  unlock=$(fdesetup list) || fail 'FileVault lookup'
+  printf '%s\n' "$unlock" | awk -F, -v host="$host" -v guid="$guid" '
+    function uuid(s) { return s ~ /^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$/ }
+    BEGIN { if (sub(/^GeneratedUID: /,"",guid)!=1 || !uuid(guid)) exit 1 }
+    NF!=2 || !$1 || !uuid($2) || tolower($1)==tolower(host) || tolower($2)==tolower(guid) { exit 1 }
+  ' || fail 'FileVault exclusion unconfirmed'
+}
+if [ "$audit" = yes ]; then
+  [ "$(id -un "$host")" = "$host" ] && [ "$(id -u "$host")" -ge 501 ] || fail 'missing receiver'
+  trusted "$runtime/owner"
+  printf '%s:%s\n' "$owner" "$SUDO_UID" | cmp -s - "$runtime/owner" || fail 'wrong owner pin'
+  [ "$(dscl . -read "/Users/$host" IsHidden)" = 'IsHidden: 1' ] || fail 'not hidden'
+  check_account_restrictions
+  check_boot_access
+  exit 0
+fi
 for path in /Library /Library/AgentHosts "$runtime" "$node" "$runtime/release" "$runtime/release/operator" "$entry"; do trusted "$path"; done
 # Walk every entry before running any release code. A traversal error is fatal.
 unsafe=$(find "$runtime" \( ! -user root -o -perm -4000 -o -perm -2000 -o -perm -020 -o -perm -002 -o -acl \
@@ -110,28 +142,7 @@ dscl . -create "/Users/$host" IsHidden 1
 [ "$(dscl . -read "/Users/$host" IsHidden)" = 'IsHidden: 1' ] || fail 'not hidden'
 chmod -N "$home"
 chmod 700 "$home"
-check_account_restrictions() {
-membership=$(dseditgroup -o checkmember -m "$host" admin) || [ "$?" = 64 ] || fail 'admin lookup'
-case "$membership" in "no $host is NOT a member of admin"*) ;; *) fail 'admin exclusion';; esac
-[ "$(dscl . -read "/Users/$host" UserShell)" = 'UserShell: /usr/bin/false' ] || fail 'interactive shell'
-}
 check_account_restrictions
-check_boot_access() {
-  token=$(sysadminctl -secureTokenStatus "$host" 2>&1) || fail 'SecureToken lookup'
-  case "$token" in
-    *'
-'*) fail 'ambiguous SecureToken status';;
-    "Secure token is DISABLED for user $host"|*" sysadminctl["*"] Secure token is DISABLED for user $host") ;;
-    *) fail 'SecureToken exclusion unconfirmed';;
-  esac
-  guid=$(dscl . -read "/Users/$host" GeneratedUID) || fail 'host UUID lookup'
-  unlock=$(fdesetup list) || fail 'FileVault lookup'
-  printf '%s\n' "$unlock" | awk -F, -v host="$host" -v guid="$guid" '
-    function uuid(s) { return s ~ /^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$/ }
-    BEGIN { if (sub(/^GeneratedUID: /,"",guid)!=1 || !uuid(guid)) exit 1 }
-    NF!=2 || !$1 || !uuid($2) || tolower($1)==tolower(host) || tolower($2)==tolower(guid) { exit 1 }
-  ' || fail 'FileVault exclusion unconfirmed'
-}
 check_boot_access
 [ "$(stat -f %Lp "$home")" = 700 ] || fail 'private home'
 )

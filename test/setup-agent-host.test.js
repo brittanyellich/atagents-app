@@ -191,7 +191,7 @@ test("receiver requires explicit non-admin, disabled shell, no token or unlock",
 });
 test("runtime permission checks cannot change the installation mode", () => {
   const start = source.indexOf("trusted() ");
-  const end = source.indexOf("for path in /Library", start);
+  const end = source.indexOf("check_account_restrictions() {", start);
   assert.ok(start >= 0 && end > start);
   for (const mode of ["collector", "dedicated"]) {
     const cmd = [

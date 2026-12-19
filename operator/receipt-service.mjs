@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { rejectAcl } from "./receipt-acl.mjs";
+import { rejectAcl, verifyReceiver } from "./receipt-acl.mjs";
 import { userInfo } from "node:os";
 import { isIPv4 } from "node:net";
 import {
@@ -100,6 +100,7 @@ function main() {
     ? "/Library/AgentReceipts-" + agent + "host"
     : "/Library/AgentQueue-" + username;
   function verify() {
+    if (!sender) verifyReceiver(username, uid);
     checked(root, 0, 0o755, true);
     checked(file, 0, 0o644);
     requireSafe(readFileSync(file, "utf8") === raw);

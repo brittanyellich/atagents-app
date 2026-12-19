@@ -9,3 +9,23 @@ export function rejectAcl(path, run = execFileSync) {
   });
   if (output !== "") throw Error("Unexpected access control list");
 }
+
+export function verifyReceiver(name, uid, run = execFileSync) {
+  const options = {
+    encoding: "utf8",
+    timeout: 5000,
+    stdio: ["ignore", "pipe", "pipe"],
+  };
+  const groups = run("/usr/bin/id", ["-Gn", name], options).trim().split(/\s+/);
+  if (
+    !groups[0] ||
+    groups.includes("admin") ||
+    run("/usr/bin/id", ["-u", name], options).trim() !== String(uid) ||
+    run(
+      "/usr/bin/dscl",
+      [".", "-read", "/Users/" + name, "UserShell"],
+      options,
+    ).trim() !== "UserShell: /usr/bin/false"
+  )
+    throw Error("Receiver account changed");
+}

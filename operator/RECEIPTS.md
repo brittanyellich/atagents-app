@@ -51,6 +51,15 @@ tool warnings only from the receiver runtime. Unsafe sudo policy always
 blocks setup. Manually verify that the owner and receiver are separate and
 agents cannot access administrator credentials or capture input.
 
+Before each start and after account or disk-policy changes, run
+`setup-agent-host --verify-collector <owner> <agent>` under fresh local
+administrator authentication from the same reviewed release. Stop the
+collector before changing account policy. This read-only audit rechecks
+the pin, hidden state, admin exclusion, shell and boot access. At intake
+the unprivileged receiver rechecks identity, shell and group membership.
+Boot access verification remains an administrator check. Never grant the
+service elevated rights to inspect disk unlock policy.
+
 The workstation queue uses the local owner-only references group. The same
 group name on a dedicated host is reserved and validated for compatibility
 with local receipt tools. It has no access to sender outboxes and grants
