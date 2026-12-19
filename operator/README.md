@@ -1,6 +1,6 @@
 # Private Iris host on macOS
 
-Operator runbook for Brittany and the security reviewer. These are manual steps for a future approved rollout. The PR installs nothing. Never use the discarded staging key. Its removal needs separate permission. Do not copy anything from a coordinator checkout into the service account.
+Operator runbook for Brittany and the security reviewer. These are manual steps for a future approved rollout. The PR installs nothing. Brittany deleted the staging key. Generate a fresh key only inside irishost. Do not copy anything from a coordinator checkout into the service account.
 
 ## Trust boundary
 
@@ -12,13 +12,15 @@ This proves control of the isolated account and its interactive Terminal under t
 - Check that Iris's PDS password is available to Brittany on her phone only. If an agent can read it through a password CLI, stop. Keep irishost out of admin, remote login and all agent services. Never run a model, agent daemon or writable agent checkout under that account.
 - Require Hugo's operator review and Brittany's rollout approval. Before first sign-in, verify #43 redaction with synthetic values at the deployed edge and check PDS logging separately. Confirm existing room membership and both participants' contact opt-in. No additional invitation or grant scope is required.
 
-## Create the account and storage
+## Verify the existing account and prepare storage
 
-In System Settings → Users & Groups → Add User choose **Standard**, account name **irishost**, and a unique password unavailable to agents. Use the default home /Users/irishost. Do not enable automatic login. Check that no other user has an ACL granting access. In a trusted admin Terminal run the following once. Stop if any existing directory or group has an unexpected owner or members.
+Brittany already created the hidden standard account **irishost**. Verify UID 502, no admin membership and a 0700 home owned by irishost before continuing. Stop on any mismatch. Do not enable automatic login. Check that no other user has an ACL granting access. In a trusted admin Terminal run the following once. Stop if any existing directory or group has an unexpected owner or members.
 
 ```sh
 /usr/bin/id irishost
-/usr/bin/sudo /bin/chmod 700 /Users/irishost
+/usr/bin/stat -f '%Su %Lp' /Users/irishost
+/bin/ls -lde /Users/irishost
+/usr/bin/dscl . -read /Users/irishost IsHidden
 /usr/bin/sudo /usr/sbin/dseditgroup -o create irisrefs
 /usr/bin/sudo /usr/sbin/dseditgroup -o edit -a irishost -t user irisrefs
 /usr/bin/sudo /usr/sbin/dseditgroup -o edit -a brittany -t user irisrefs
