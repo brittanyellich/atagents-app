@@ -125,7 +125,8 @@ test(
   () => {
     const probe = `
     import { evaluate, readAcknowledgement } from "./operator/preflight.mjs";
-    if (!process.stdin.isTTY) process.exit(2);
+    import { isatty } from "node:tty";
+    if (!isatty(0) || !isatty(2)) process.exit(2);
     try {
       evaluate(["safe"], ["tool"], true, readAcknowledgement);
     } catch { process.exit(1); }
@@ -169,3 +170,40 @@ for reply, expected in [(b"ACKNOWLEDGE MAIN MAC\n", 0), (b"no\n", 1),
     );
   },
 );
+
+test("ACK retries only temporary unavailability and closes on exhaustion", () => {
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { readAcknowledgement } from "./operator/preflight.mjs";
+    let tries = 0, closed = 0, code = "EAGAIN", succeed = true;
+    fs.openSync = () => 42;
+    fs.closeSync = fd => { assert.equal(fd, 42); closed++; };
+    fs.readSync = (fd, buf) => {
+      assert.equal(fd, 42);
+      if (++tries === 2 && succeed) return buf.write("ACKNOWLEDGE MAIN MAC\\n");
+      throw Object.assign(new Error("read failed"), {code});
+    };
+    syncBuiltinESMExports();
+    Atomics.wait = () => {};
+    assert.equal(readAcknowledgement(), "ACKNOWLEDGE MAIN MAC");
+    succeed = false;
+    tries = 0;
+    assert.throws(readAcknowledgement, {code: "EAGAIN"});
+    assert.equal(tries, 101);
+    tries = 0;
+    code = "EIO";
+    assert.throws(readAcknowledgement, {code: "EIO"});
+    assert.equal(tries, 1);
+    assert.equal(closed, 3);
+  `,
+    ],
+    { timeout: 5000, stdio: "pipe" },
+  );
+});
