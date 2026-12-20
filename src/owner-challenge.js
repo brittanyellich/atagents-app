@@ -259,7 +259,7 @@ export function ownerChallenge({
         );
       } catch {
         throw new Error(
-          "Participant binding unavailable. Try again with a new review.",
+          "Participant binding unavailable. Wait about a minute. Try again with a new review.",
         );
       }
       // Carry only commitments across the owner sign-in. Bind pickup to the

@@ -482,7 +482,10 @@ test("failed binding never unlocks pickup and a lost redeem response requires a 
     const packet = await begin();
     const signature = host.prove(packet);
     if (failBind)
-      await assert.rejects(chat.prove(packet.id, signature), /Try again/);
+      await assert.rejects(
+        chat.prove(packet.id, signature),
+        /Wait about a minute.*Try again/,
+      );
     else await chat.prove(packet.id, signature);
     assert.equal(state.binds, 1);
     let calls = 0;

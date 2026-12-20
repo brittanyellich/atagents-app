@@ -319,11 +319,21 @@ async function withParticipant(
   async function run(fn, caller) {
     const budget = AbortSignal.timeout(30000);
     const signal = caller ? AbortSignal.any([caller, budget]) : budget;
+    // Only queued callers may leave early. Keep the queue tail in place
+    // until its predecessor settles, even if this caller has gone away.
+    let cancel;
+    const waiting = new Promise((_, reject) => {
+      cancel = () => reject(Error("Participant connection unavailable"));
+      if (signal.aborted) cancel();
+      else signal.addEventListener("abort", cancel, { once: true });
+    });
     const current = (pending.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
+        signal.removeEventListener("abort", cancel);
         signal.throwIfAborted();
-        deadline = signal;
+        // A cancelled resource request must not interrupt token rotation.
+        deadline = budget;
         try {
           return await fn();
         } finally {
@@ -331,12 +341,14 @@ async function withParticipant(
         }
       });
     pending.set(key, current);
+    const release = () => {
+      if (pending.get(key) === current) pending.delete(key);
+    };
+    current.then(release, release);
     try {
-      return await current;
+      return await Promise.race([current, waiting]);
     } catch {
       throw Error("Participant connection unavailable");
-    } finally {
-      if (pending.get(key) === current) pending.delete(key);
     }
   }
   return run(async () => {

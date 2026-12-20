@@ -416,3 +416,84 @@ test("binding rejects redirects, ambiguous status and replacement mid-request", 
     })),
   );
 });
+
+test("caller abort during refresh preserves the rotated token and cancels only the resource", async () => {
+  const { store, opts, agent, name, row, open } = await fixture();
+  const caller = new AbortController(),
+    rotated = nonce();
+  let refreshSignal, resourceSignal;
+  const wrapper = await restoreParticipant(
+    store,
+    opts,
+    async (_id, exact, _agent, wrap) => ({
+      async getTokenInfo() {
+        const next = await exact.get(agent);
+        await wrap(async (_, { signal }) => {
+          refreshSignal = signal;
+          caller.abort();
+          signal.throwIfAborted();
+        })("https://pds.example/token");
+        next.tokenSet.refresh_token = rotated;
+        next.tokenSet.expires_at = new Date(Date.now() + 60000).toISOString();
+        await exact.set(agent, next);
+      },
+      async fetchHandler(_, { signal }) {
+        resourceSignal = signal;
+        signal.throwIfAborted();
+        return "ok";
+      },
+    }),
+  );
+  await store.set(name, {
+    ...row,
+    tokenSet: {
+      ...row.tokenSet,
+      expires_at: new Date(Date.now() - 1000).toISOString(),
+    },
+  });
+  const path = "/xrpc/com.atproto.space.getRecord";
+  await assert.rejects(
+    wrapper.fetchHandler(path, { method: "GET", signal: caller.signal }),
+  );
+  assert.equal(refreshSignal.aborted, false);
+  assert.equal(resourceSignal.aborted, true);
+  assert.equal((await open().get(agent)).tokenSet.refresh_token, rotated);
+  assert.equal(await wrapper.fetchHandler(path, { method: "GET" }), "ok");
+});
+
+test(
+  "queued abort returns before the active call ends without letting later calls jump the queue",
+  { timeout: 3000 },
+  async () => {
+    const { store, opts } = await fixture();
+    const entered = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    let count = 0;
+    const wrapper = await restoreParticipant(store, opts, async () => ({
+      async fetchHandler() {
+        const n = ++count;
+        if (n === 1) {
+          entered.resolve();
+          await release.promise;
+        }
+        return n;
+      },
+    }));
+    const get = (signal) =>
+      wrapper.fetchHandler("/xrpc/com.atproto.space.getRecord", {
+        method: "GET",
+        signal,
+      });
+    const first = get();
+    await entered.promise;
+    const caller = new AbortController();
+    const second = get(caller.signal);
+    caller.abort();
+    await assert.rejects(second, /Participant connection unavailable/);
+    const third = get();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(count, 1);
+    release.resolve();
+    assert.deepEqual(await Promise.all([first, third]), [1, 2]);
+  },
+);
