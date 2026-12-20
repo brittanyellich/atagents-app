@@ -271,6 +271,8 @@ export function installMcp(
           token_type: "Bearer",
           access_token: token,
           expires_in: EVENT_TTL,
+          // Correlate this grant without exposing the connection control ID.
+          family_ref: digest("chat:events:v1:" + family),
           scope: EVENT_SCOPE,
         };
       }

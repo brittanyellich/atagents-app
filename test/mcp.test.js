@@ -222,6 +222,7 @@ async function connect(
   });
   assert.equal(token.status, 200);
   const tokens = await token.json();
+  if (request.scope !== "chat:events") assert.ok(!("family_ref" in tokens));
   let id = 0;
   const rpc = (method, params, bearer = tokens.access_token) =>
     go("/mcp", {
@@ -506,6 +507,7 @@ test("one refresh wins, delayed replay disconnects the successor", async (t) => 
   const responses = await Promise.all([swap(first), swap(first)]);
   assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
   const next = await responses.find((r) => r.ok).json();
+  assert.ok(!("family_ref" in next));
   assert.equal((await rpc("tools/list", {}, next.access_token)).status, 200);
   const now = Date.now();
   t.mock.method(Date, "now", () => now + 61000);
@@ -536,6 +538,44 @@ for (const active of [true, false])
   );
 
 const request = { scope: "chat:events", room: ROOM };
+test("only the event token response carries an opaque reference to its SSE family", async (t) => {
+  const refs = new Set();
+  for (let i = 0; i < 2; i++) {
+    const seen = [];
+    const { go, tokens } = await connect(t, {
+      events: fakeEvents(seen),
+      eventGrants: true,
+      request,
+    });
+    assert.deepEqual(Object.keys(tokens).sort(), [
+      "access_token",
+      "expires_in",
+      "family_ref",
+      "scope",
+      "token_type",
+    ]);
+    const path = "/mcp/events?room=" + encodeURIComponent(ROOM);
+    const stream = (token) =>
+      go(path, { headers: { authorization: "Bearer " + token } });
+    assert.equal((await stream(tokens.family_ref)).status, 401);
+    const res = await stream(tokens.access_token);
+    assert.equal(res.status, 200);
+    await res.text();
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].connection, /^mcp:.+/);
+    const family = seen[0].connection.slice(4);
+    assert.equal(
+      tokens.family_ref,
+      createHash("sha256")
+        .update("chat:events:v1:" + family)
+        .digest("hex"),
+    );
+    assert.ok(!JSON.stringify(tokens).includes(family));
+    refs.add(tokens.family_ref);
+  }
+  assert.equal(refs.size, 2);
+});
+
 test("event grants are opt-in and require one exact canonical room and scope", async (t) => {
   const events = fakeEvents([]);
   await connect(t, { events, request, refused: true });
