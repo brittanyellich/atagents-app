@@ -631,3 +631,47 @@ test("event reads establish a watermark without loading history and discard op c
     code: "NotMember",
   });
 });
+
+test("identifier streams baseline newly visible writers before reading any ops", async () => {
+  const { rooms, spaces } = setup();
+  let rev;
+  spaces.listWriters = async () =>
+    rev
+      ? [
+          {
+            $type: "com.atproto.space.defs#repoWrite",
+            repo: OWNER,
+            repoRev: rev,
+          },
+        ]
+      : [];
+  const since = [];
+  spaces.listRepoOps = async (_credential, _repo, options) => {
+    since.push(options.since);
+    return {
+      ops: [
+        {
+          collection: "chat.atagents.message",
+          rev: "3",
+          rkey: "new",
+          cid: "fixture",
+          value: {},
+        },
+      ],
+    };
+  };
+  const read = (cursor) =>
+    rooms.history(AGENT, ROOM_A, { cursor, identifiersOnly: true });
+  const start = await read("");
+  rev = "2";
+  const baseline = await read(start.resumeCursor);
+  assert.deepEqual(baseline.messages, []);
+  assert.deepEqual(since, []);
+  rev = "3";
+  const next = await read(baseline.resumeCursor);
+  assert.deepEqual(since, ["2"]);
+  assert.deepEqual(
+    next.messages.map((m) => m.messageId),
+    ["new"],
+  );
+});

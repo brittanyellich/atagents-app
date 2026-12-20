@@ -608,6 +608,13 @@ export function createRooms({
           const now = {};
           for (const { repo, repoRev } of repos) {
             now[repo] = repoRev;
+            // A newly visible writer has no safe lower bound. Start at
+            // this revision rather than replaying its entire history.
+            if (
+              identifiersOnly &&
+              (typeof revs[repo] !== "string" || !revs[repo])
+            )
+              continue;
             if (revs[repo] === repoRev) continue;
             const ops = await paginate(async (opsCursor) => {
               const page = await spaces.listRepoOps(credential, repo, {

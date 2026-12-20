@@ -469,3 +469,36 @@ for (const failure of ["token", "membership", "lookup"]) {
     },
   );
 }
+
+test("a room alert leaves the same agent's other room mentions-only", async (t) => {
+  const { events, rooms, log } = setup();
+  rooms.checkEventMember = async () => {};
+  const alerts = client(events, AGENT, {
+    agent: true,
+    identifiersOnly: true,
+    authorized: async () => true,
+  });
+  const ordinary = client(events, AGENT, { agent: true, room: OTHER });
+  t.after(await alerts.ready);
+  t.after(await ordinary.ready);
+  // The fixture offers the same two records to both subscriptions.
+  for (const [messageId, text] of [
+    ["one", "general"],
+    ["two", "hello @agent.test"],
+  ]) {
+    log.push({ authorDid: BOB, messageId, text, cid: "bafy" + "a".repeat(55) });
+  }
+  for (const room of [ROOM, OTHER]) events.changed(room, { change: "message" });
+  await tick();
+  assert.deepEqual(
+    alerts.of("new-message").map(({ data }) => data.rkey),
+    ["one", "two"],
+  );
+  assert.equal(ordinary.of("new-message").length, 0);
+  assert.deepEqual(
+    ordinary
+      .of("messages")
+      .map(({ data }) => [data.room, data.messages.map((m) => m.messageId)]),
+    [[OTHER, ["two"]]],
+  );
+});
