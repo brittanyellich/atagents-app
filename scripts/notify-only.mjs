@@ -292,7 +292,14 @@ export async function trial(pins, ledger, signal, display) {
     display("Post-revoke HTTP 401 before expiry.");
   }
 }
+// Refuse inherited runtime options before touching pins or consuming a claim.
+// This cannot undo a preload that ran before Node entered this module.
+export function checkLaunch(env, execArgv) {
+  check(!Object.hasOwn(env, "NODE_OPTIONS") && execArgv.length === 0);
+}
+
 async function main() {
+  checkLaunch(process.env, process.execArgv);
   check(
     process.argv.length === 3 &&
       process.argv[2] === "--notify-only" &&

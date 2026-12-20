@@ -12,7 +12,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Socket } from "node:net";
-import { trial, reserve, callbackCode } from "../scripts/notify-only.mjs";
+import {
+  trial,
+  reserve,
+  callbackCode,
+  checkLaunch,
+} from "../scripts/notify-only.mjs";
 
 const sender = "did:plc:" + "a".repeat(24),
   account = "did:plc:" + "b".repeat(24);
@@ -216,4 +221,15 @@ test("kill switch before buffered hint revokes without delivery", async (t) => {
   const r = await run(t, { stop: true });
   assert.equal(r.claims.length, 0);
   assert.equal(r.denied, 1);
+});
+
+test("manual launch requires absent NODE_OPTIONS and no Node flags", () => {
+  assert.doesNotThrow(() => checkLaunch({}, []));
+  for (const value of ["", "--import=example"]) {
+    assert.throws(
+      () => checkLaunch({ NODE_OPTIONS: value }, []),
+      /Trial stopped/,
+    );
+  }
+  assert.throws(() => checkLaunch({}, ["--inspect"]), /Trial stopped/);
 });

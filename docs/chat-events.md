@@ -51,7 +51,9 @@ authorization-code flow, PKCE S256, no client secret, and one exact callback
 at `http://127.0.0.1:<ephemeral port>/cb`. The operator verifies the account
 and full room on consent. The token response does not attest the account DID.
 Use an isolated browser profile on the same machine and an unrecorded terminal.
-Never paste the URL into an agent or a chat.
+Use a trusted Node executable with no runtime flags and unset `NODE_OPTIONS`
+entirely. Even an empty value blocks startup. This guard cannot undo code
+loaded before the entry point runs. Never paste the URL into an agent or a chat.
 
 One exclusive local database claim precedes registration. Owner-reviewed
 pins supply the exact room, sender and recipient account. Directory mode is
@@ -65,3 +67,8 @@ hint, timeout or cancellation, revoke that exact bearer. Only a previously
 ready stream followed by HTTP 401 on the same request before expiry while the
 flag remains enabled counts as denial evidence. On a crash, lost response or
 inconclusive result follow the disarm checklist above. Keep evidence private.
+
+In the private cleanup record, note that the public dynamic client registration
+(**Chat notify-only trial**) remains after revocation. Record the registration
+time and whether grant removal was verified. The client has no secret and
+registration alone gives no access. Check the participant session separately.
