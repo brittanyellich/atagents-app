@@ -4,7 +4,7 @@ This is a private adapter contract. There is no HTTP mount or automatic fallback
 
 1. A trusted operator supplies the owner and agent DIDs, exact issuer, client, redirect and resource, the dedicated Ed25519 approval key and the independently verified receipt TLS public-key digest. Only the host has the signing key. The host and Chat must obtain the same OAuth request commitment from their authenticated setup context.
 2. The host generates a fresh 32-byte verifier. Chat receives its SHA-256 commitment and the OAuth commitment as canonical unpadded base64url. Only an authenticated, rate-limited owner request may call `begin`. The PDS controls the single pending slot.
-3. The PDS adapter must return the exact compact UTF-8 JSON strings for the challenge and its committed review terms from the same reservation. The current PDS controller returns only the challenge. Expose the terms through an authenticated private adapter before use. Never send these bytes through the browser, logs or model context. The host and Chat each check local intent, purpose, pins, participant scope and expiry. The host signs only the original challenge bytes.
+3. The PDS adapter must return the exact compact UTF-8 JSON strings for the challenge and its committed review terms from the same reservation. The PDS private start route returns both strings. Preserve them verbatim across the authenticated bridge. Never send these bytes through the browser, logs or model context. The host and Chat each check local intent, purpose, pins, participant scope and expiry. The host signs only the original challenge bytes.
 4. Chat takes the pending proof once, verifies the signature and calls `verifyHost` for the same digest. The PDS must authenticate the owner afresh against that request. Keep the browser device binding server-side. A signed host challenge alone grants nothing.
 5. After owner confirmation, Chat atomically consumes the pickup ticket before calling `redeem`. Use the shared durable store across workers. The adapter must match the digest to the original browser transaction, decode the verifier to bytes, and redeem the three PDS records. Require authenticated server responses, exact audience and participant policy, and no redirects. Store upstream credentials encrypted in Chat. Return only a fresh opaque session reference with the validated metadata to the internal caller. Never expose that reference as an MCP bearer credential.
 6. A lost response or failed redemption requires a new approval. Do not retry pickup. The next integration must enforce the short authority lease before activating a participant session. Room access still requires membership. `start` opens an existing room only.
@@ -42,3 +42,31 @@ Provision the sender's public self-signed leaf certificate on the host and in Ch
 Stop blocks new dispatch. A previously issued Space credential can remain valid at the authority for up to 600 seconds with its in-memory key. Discard both on stop. A direct OAuth request must fail immediately after stop.
 
 An interrupted rotation may have spent its refresh token. After 60 seconds the next attempt removes the stale claim by conditional write and requires fresh owner consent. No automatic reconnect.
+
+## Private Chat client
+
+`chatApproval` in `src/owner-adapter.js` composes the challenge flow with two
+separate TLS 1.3 clients and the default durable ticket store. There is no
+public route. Each peer needs a fixed HTTPS origin, a trust anchor, an
+independently reviewed SHA-256 SPKI pin (unpadded base64url) and its own
+client certificate and private key. The receiving services must require and
+allowlist the corresponding client identities. Do not reuse receipt keys.
+
+The trusted owner entry point must authenticate and rate-limit initiation.
+Pass a single-use owner ticket as the third argument to `begin`. Only the
+PDS-side bridge can resolve it to a full owner session. It must bind the
+ticket to the exact pickup and OAuth commitments and reject expiry or reuse.
+Never forward a browser cookie, owner token or password through Chat.
+
+The bridge accepts fixed POST operations under `/v1/chat/`. The client
+expects JSON and status 200. Start returns the original challenge and terms.
+Prove returns the verified digest and a true verified flag. Redeem returns
+the original grant metadata, opaque session, family and approval epoch.
+Authorize takes only the opaque session and action. It must return the live
+PDS decision with the stored family, digest, DID, OAuth commitment and
+expiry in milliseconds. Only the independent RP receives the attest request.
+No redirects or automatic retries are permitted.
+
+Before activation, wire the authenticated owner entry point, bridge and RP
+services and verify them together against the PDS. The private client alone
+does not provide these services or enable the pilot.
