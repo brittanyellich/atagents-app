@@ -164,7 +164,7 @@ export function createAtproto(
   // The OAuth client keys sessions by DID, so each purpose (sign-in, owner
   // setup, one room) gets its own client over a prefixed session store. A
   // room grant can then never replace another room's or the owner's grant.
-  function client(purpose, bound) {
+  function client(purpose, bound, wrapFetch) {
     const cache = bound ? new Map() : clients;
     if (!cache.has(purpose)) {
       // A grant for the old Space type cannot authorize a roomSpace. Keep
@@ -175,12 +175,13 @@ export function createAtproto(
         purpose.startsWith("iris:")
           ? purpose + "|" + SPACE_TYPE + "|"
           : purpose + "|";
+      const transport = local ? fetch : oauthFetch;
       cache.set(
         purpose,
         new NodeOAuthClient({
           clientMetadata: metadata,
           ...(key && { keyset: [key] }),
-          fetch: local ? fetch : oauthFetch,
+          fetch: wrapFetch ? wrapFetch(transport) : transport,
           ...(local && { allowHttp: true, identityResolver: local }),
           stateStore: state,
           sessionStore: bound ?? {
@@ -262,8 +263,8 @@ export function createAtproto(
     participantCommitment: (connection) =>
       prepareConnection(sessions, connection),
     restoreBound: (binding) =>
-      restoreParticipant(sessions, binding, (id, exact, agent) =>
-        client(id, exact).restore(agent),
+      restoreParticipant(sessions, binding, (id, exact, agent, wrapFetch) =>
+        client(id, exact, wrapFetch).restore(agent),
       ),
     restore: (purpose, did) => client(purpose).restore(did),
   };
@@ -278,10 +279,28 @@ export async function restoreParticipant(
   restore,
 ) {
   const key = JSON.stringify([id, agent]);
+  // One SDK client per bound wrapper. Start the budget after dequeue and
+  // share it across discovery, token retries and the resource request.
+  // Abort I/O, never race the SDK's rotation save or release its lock early.
+  let deadline;
+  const wrapFetch = (transport) => async (input, init) => {
+    if (!deadline) throw Error("Participant connection unavailable");
+    const upstream = init?.signal ?? input?.signal;
+    const signal = upstream ? AbortSignal.any([upstream, deadline]) : deadline;
+    signal.throwIfAborted();
+    return transport(input, { ...init, signal });
+  };
   async function run(fn) {
     const current = (pending.get(key) ?? Promise.resolve())
       .catch(() => {})
-      .then(fn);
+      .then(async () => {
+        deadline = AbortSignal.timeout(30000);
+        try {
+          return await fn();
+        } finally {
+          deadline = undefined;
+        }
+      });
     pending.set(key, current);
     try {
       return await current;
@@ -293,7 +312,7 @@ export async function restoreParticipant(
   }
   return run(async () => {
     const exact = boundStore(sessions, { id, agent, issuer, oauth });
-    const session = await restore(id, exact, agent);
+    const session = await restore(id, exact, agent, wrapFetch);
     // Do not disturb the SDK's CAS snapshot during concurrent calls.
     // Access-token expiry can trigger a refresh of this exact grant.
     const live = async (renew) => {
@@ -313,7 +332,10 @@ export async function restoreParticipant(
         return run(async () => {
           participantPath(path, init?.method);
           await live(true);
-          const timeout = AbortSignal.timeout(15000);
+          const timeout = AbortSignal.any([
+            deadline,
+            AbortSignal.timeout(15000),
+          ]);
           const response = await session.fetchHandler(path, {
             ...init,
             signal: init.signal

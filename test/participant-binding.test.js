@@ -265,3 +265,62 @@ test("undated claims are retired and caller cancellation survives the deadline",
   await assert.rejects(open().get(agent));
   assert.equal(await store.get(name), undefined);
 });
+
+test("malformed claim dates retire the claim without restoring it", async () => {
+  const { store, name, open, agent } = await fixture();
+  for (const claimedAt of [
+    null,
+    "123",
+    false,
+    1.25,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    await store.set(name, { claim: "lost", claimedAt });
+    await assert.rejects(open().get(agent));
+    assert.equal(await store.get(name), undefined);
+  }
+});
+
+test("bound SDK retries share one deadline and the next call gets a new one", async (t) => {
+  const { store, opts } = await fixture();
+  const budgets = [];
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    if (ms !== 30000) return original(ms);
+    const controller = new AbortController();
+    budgets.push(controller);
+    return controller.signal;
+  });
+  let calls = 0;
+  const wrapper = await restoreParticipant(
+    store,
+    opts,
+    async (_id, _exact, _agent, wrap) => {
+      const send = wrap(async (_input, { signal }) => {
+        calls++;
+        if (calls === 2) {
+          budgets.at(-1).abort();
+          assert.equal(signal.aborted, true);
+        }
+      });
+      await send("https://pds.example/discovery");
+      return {
+        fetchHandler: async () => {
+          await send("https://pds.example/token", {
+            signal: new AbortController().signal,
+          });
+          await send("https://pds.example/token");
+        },
+      };
+    },
+  );
+  const get = () =>
+    wrapper.fetchHandler("/xrpc/com.atproto.space.getRecord", {
+      method: "GET",
+    });
+  await assert.rejects(get(), /Participant connection unavailable/);
+  assert.equal(calls, 2);
+  await get();
+  assert.equal(calls, 4);
+  assert.equal(budgets.length, 3);
+});
