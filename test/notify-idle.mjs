@@ -17,7 +17,12 @@ test(
       const write = res.write.bind(res);
       res.write = (chunk, ...args) => {
         if (chunk === ": keepalive\n\n") beats++;
-        return write(chunk, ...args);
+        const accepted = write(chunk, ...args);
+        if (chunk === ": keepalive\n\n" && beats === 1) {
+          setTimeout(() => res.emit("drain"), 100);
+          return false;
+        }
+        return accepted;
       };
       void streamEvents(
         {

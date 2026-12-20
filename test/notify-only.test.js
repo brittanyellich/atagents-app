@@ -237,7 +237,8 @@ test("manual launch requires absent NODE_OPTIONS and no Node flags", () => {
 for (const [code, frames] of Object.entries({
   EOF_NO_HEARTBEAT: ready,
   EOF_AFTER_HEARTBEAT: ready + ": keepalive\n\n",
-  SERVER_PAUSED: ready + event("paused", { reason: "SECRET" }),
+  SERVER_PAUSED: ready + event("paused", { code: "SECRET" }),
+  SERVER_HISTORY: ready + event("paused", { code: "HISTORY" }),
   INVALID_FRAME: ready + "event: SECRET\ndata: SECRET\n\n",
   STREAM_READ: new ReadableStream({
     start(c) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createEvents } from "../src/events.js";
+import { EventEmitter } from "node:events";
+import { streamEvents, createEvents } from "../src/events.js";
 import { RoomError } from "../src/rooms.js";
 
 const OWNER = "did:plc:owner";
@@ -502,3 +503,141 @@ test("a room alert leaves the same agent's other room mentions-only", async (t) 
     [[OTHER, ["two"]]],
   );
 });
+
+function wire(
+  t,
+  events,
+  { authorized = async () => true, pressure = () => false } = {},
+) {
+  const chunks = [],
+    logs = [];
+  t.mock.method(console, "warn", (...args) => logs.push(args));
+  const res = Object.assign(new EventEmitter(), {
+    writeHead() {},
+    write(chunk) {
+      chunks.push(chunk);
+      return !pressure(chunk);
+    },
+    end() {
+      res.emit("close");
+    },
+  });
+  t.after(() => res.emit("close"));
+  const ready = streamEvents(events, { query: { room: ROOM } }, res, {
+    actor: AGENT,
+    agent: true,
+    identifiersOnly: true,
+    authorized,
+    connection: "secret",
+  });
+  return { ready, chunks, res, logs };
+}
+
+for (const revoked of [false, true])
+  test(
+    "drain waits without replay and checks membership again, revoked=" +
+      revoked,
+    async (t) => {
+      const { events, rooms, log } = setup();
+      let admitted = true;
+      rooms.checkEventMember = async () => {
+        if (!admitted) throw Error("secret");
+      };
+      const { promise, resolve } = Promise.withResolvers();
+      const { ready, res, chunks, logs } = wire(t, events, {
+        pressure(chunk) {
+          if (!chunk.includes('"rkey":"one"')) return false;
+          resolve();
+          return true;
+        },
+      });
+      await ready;
+      for (const messageId of ["one", "two"])
+        log.push({ messageId, authorDid: BOB, cid: "bafy" + "a".repeat(55) });
+      events.changed(ROOM, { change: "message" });
+      await Promise.race([promise, tick(500)]);
+      const hints = () =>
+        chunks.filter((x) => x.startsWith("event: new-message"));
+      assert.equal(hints().length, 1);
+      assert.equal(res.listenerCount("drain"), 1);
+      admitted = !revoked;
+      res.emit("drain");
+      await tick();
+      assert.equal(res.listenerCount("drain"), 0);
+      assert.equal(hints().length, revoked ? 1 : 2);
+      if (revoked) {
+        assert.equal(
+          chunks.at(-1),
+          'event: paused\ndata: {"code":"MEMBERSHIP"}\n\n',
+        );
+        assert.deepEqual(logs, [["event-stream paused MEMBERSHIP"]]);
+      } else {
+        assert.match(hints()[1], /"two"/);
+        assert.deepEqual(logs, []);
+      }
+    },
+  );
+
+for (const code of [
+  "SUBSCRIBE",
+  "HISTORY",
+  "DELIVERY_AUTH",
+  "HISTORY_AUTH",
+  "WATERMARK",
+  "OTHER",
+  "DISCONNECTED",
+])
+  test("one sanitized pause " + code, async (t) => {
+    const { rooms, events } = setup();
+    if (code === "SUBSCRIBE")
+      events.subscribe = async () => {
+        throw Error("secret");
+      };
+    if (code === "OTHER")
+      events.subscribe = async ({ send }) => {
+        send("paused", { code: "secret" });
+        return () => {};
+      };
+    if (code === "HISTORY")
+      rooms.history = async () => {
+        throw Error("secret");
+      };
+    if (code === "WATERMARK") rooms.history = async () => ({ room: "secret" });
+    let calls = 0;
+    const { ready, chunks, logs } = wire(t, events, {
+      authorized: async () =>
+        ++calls !==
+        (code === "DELIVERY_AUTH" ? 1 : code === "HISTORY_AUTH" ? 2 : 0),
+    });
+    await ready;
+    events.disconnect("secret");
+    assert.deepEqual(logs, [["event-stream paused " + code]]);
+    assert.equal(
+      chunks.at(-1),
+      "event: paused\ndata: " + JSON.stringify({ code }) + "\n\n",
+    );
+    assert.equal(events.size(), 0);
+  });
+
+for (const code of ["SlowClient", "KEEPALIVE_AUTH"])
+  test("bounded pressure and idle revoke: " + code, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const { events } = setup();
+    let ok = true;
+    const { ready, chunks, logs, res } = wire(t, events, {
+      authorized: async () => ok,
+      pressure: (c) => code === "SlowClient" && c.includes("event: ready"),
+    });
+    await ready;
+    ok = false;
+    t.mock.timers.tick(25000);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(logs, [["event-stream paused " + code]]);
+    assert.equal(
+      chunks.at(-1),
+      "event: paused\ndata: " + JSON.stringify({ code }) + "\n\n",
+    );
+    assert.equal(res.listenerCount("drain"), 0);
+    assert.equal(events.size(), 0);
+  });
