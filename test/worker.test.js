@@ -315,3 +315,158 @@ test("events bearer is rejected even on edge-served public routes", async () => 
     assert.equal((await worker.fetch(req, env)).status, 403);
   }
 });
+
+// The container deliberately accepts everything, as if it were still ON.
+async function edge(flag, path, init = {}) {
+  const calls = [];
+  const request = new Request(env.APP_ORIGIN + path, init);
+  const response = await worker.fetch(request, {
+    ...env,
+    CHAT_EVENT_GRANTS: flag,
+    CHAT_CONTAINER: {
+      getByName(name) {
+        assert.equal(name, "atagents");
+        return {
+          async fetch(req) {
+            calls.push({
+              url: req.url,
+              auth: req.headers.get("authorization"),
+              body: await req.text(),
+            });
+            return new Response(null, { status: 204 });
+          },
+        };
+      },
+    },
+  });
+  return { response, calls };
+}
+const form = (body) => ({ method: "POST", body: new URLSearchParams(body) });
+const eventAuth = { headers: { authorization: "bEaReR evt.synthetic" } };
+const stream = "/mcp/events?room=example";
+test("only exact ON forwards new event streams and grant requests", async () => {
+  for (const flag of [undefined, "0", "true", "1"]) {
+    for (const [path, init] of [
+      [stream, eventAuth],
+      ["/authorize?scope=chat%3Aevents"],
+      ["/Authorize/?room="],
+      ["/authorize?scope=chat&scope=openid+chat%3Aevents"],
+      ["/authorize", form("scope=chat%3Aevents")],
+      ["/authorize", form("room=space")],
+      ["/token?room=x", form("grant_type=refresh_token")],
+      ["/token?code=evt.fixture"],
+      ["/TOKEN/", form("code=normal&%63ode=%65vt%2Efixture")],
+      ["/token", form("scope=chat+chat%3Aevents")],
+      ["/token", form("grant_type=authorization_code&code=evt.synthetic")],
+    ]) {
+      const { response, calls } = await edge(flag, path, init);
+      assert.equal(response.status, flag === "1" ? 204 : 403);
+      assert.equal(calls.length, flag === "1" ? 1 : 0);
+    }
+  }
+});
+test("event bearers cannot reach tools, public assets or other methods even ON", async () => {
+  for (const flag of ["0", "1"])
+    for (const path of [
+      "/security.txt",
+      "/mcp",
+      "/api/session",
+      "/authorize",
+      "/token",
+      "/mcp/events",
+    ]) {
+      const { response, calls } = await edge(flag, path, {
+        ...eventAuth,
+        method: path === "/mcp/events" ? "POST" : "GET",
+      });
+      assert.equal(response.status, 403);
+      assert.deepEqual(calls, []);
+    }
+});
+test("ordinary OAuth, tools, room streams and form revocation survive either flag", async () => {
+  for (const flag of [undefined, "1"]) {
+    for (const [path, init] of [
+      ["/authorize?scope=chat&state=evt.example", {}],
+      [
+        "/authorize",
+        form("scope=chat&state=a%2Bb&redirect_uri=https%3A%2F%2Fclient.test"),
+      ],
+      [
+        "/token",
+        form("grant_type=authorization_code&code=standard&code_verifier=a%2Bb"),
+      ],
+      [
+        "/token",
+        form("grant_type=refresh_token&refresh_token=plain&scope=chat"),
+      ],
+      ["/revoke", form("client_id=test&token=evt.synthetic")],
+      [
+        "/mcp",
+        {
+          method: "POST",
+          headers: { authorization: "Bearer standard" },
+          body: "{}",
+        },
+      ],
+      [stream, { headers: { authorization: "Bearer standard" } }],
+      ["/.well-known/oauth-authorization-server", {}],
+    ]) {
+      const { response, calls } = await edge(flag, path, init);
+      assert.equal(response.status, 204);
+      assert.deepEqual(calls, [
+        {
+          url: env.APP_ORIGIN + path,
+          auth: init.headers?.authorization ?? null,
+          body: String(init.body ?? ""),
+        },
+      ]);
+    }
+  }
+});
+test("OFF refuses unreadable or oversized OAuth forms without forwarding", async () => {
+  for (const init of [
+    { ...form("code=evt.x"), headers: { "content-encoding": "gzip" } },
+    { method: "POST", body: JSON.stringify({ room: "x" }) },
+    form("x=" + "x".repeat(102400)),
+    {
+      method: "POST",
+      body: new Uint8Array([255]),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+    },
+  ]) {
+    const { response, calls } = await edge(undefined, "/token", init);
+    assert.equal(response.status, 403);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("OFF checks the complete streamed form and preserves ordinary bytes", async () => {
+  for (const [prefix, status] of [
+    ["evt.", 403],
+    ["ordinary.", 204],
+  ]) {
+    const chunks = [
+      "grant_type=authorization_code&co",
+      "de=" + prefix[0],
+      prefix.slice(1) + "abc",
+    ];
+    const body = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks)
+          controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+    const { response, calls } = await edge("0", "/token", {
+      method: "POST",
+      body,
+      duplex: "half",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+      },
+    });
+    assert.equal(response.status, status);
+    if (status === 403) assert.deepEqual(calls, []);
+    else assert.equal(calls[0].body, chunks.join(""));
+  }
+});
