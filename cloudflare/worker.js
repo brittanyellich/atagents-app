@@ -334,19 +334,77 @@ export class ChatContainer extends DurableObject {
   }
 }
 
+// A running container may retain its previous environment. Enforce OFF here,
+// before forwarding new requests. Revocation by form body must remain usable.
+function eventParameters(params) {
+  for (const [name, value] of params) {
+    if (
+      name === "room" ||
+      (name === "scope" && value.split(/\s+/).includes("chat:events")) ||
+      (name === "code" && value.startsWith("evt."))
+    )
+      return true;
+  }
+  return false;
+}
+
+async function blockedGrant(request, url) {
+  if (eventParameters(url.searchParams)) return true;
+  if (request.method !== "POST" || !request.body) return false;
+  // The OAuth SDK accepts URL-encoded forms. Never forward an opaque or
+  // compressed form that only the downstream body parser could inspect.
+  const encoding = request.headers.get("content-encoding");
+  if (encoding && encoding.toLowerCase() !== "identity") return true;
+  const type = request.headers
+    .get("content-type")
+    ?.split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (type !== "application/x-www-form-urlencoded") return true;
+  // Match the SDK's 100 KiB body limit, including chunked transfers. Read
+  // only the clone so ordinary PKCE and refresh requests arrive unchanged.
+  const reader = request.clone().body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0,
+    form = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 100 * 1024) return true;
+      form += decoder.decode(value, { stream: true });
+    }
+    return eventParameters(new URLSearchParams(form + decoder.decode()));
+  } finally {
+    // Awaiting cancellation of one branch of a tee can wait for the other.
+    void reader.cancel().catch(() => {});
+  }
+}
+
 export default {
-  fetch(request, env) {
+  async fetch(request, env) {
     const url = new URL(request.url);
+    const enabled = env.CHAT_EVENT_GRANTS === "1";
     // Cover edge-served routes as well as the container's bearer guard.
     if (
       /^Bearer\s+evt\./i.test(request.headers.get("authorization") ?? "") &&
-      (request.method !== "GET" || url.pathname !== "/mcp/events")
+      (!enabled || request.method !== "GET" || url.pathname !== "/mcp/events")
     )
       return new Response(null, { status: 403 });
     if (url.origin !== env.APP_ORIGIN) {
       return new Response("Use the canonical atagents.chat URL.", {
         status: 421,
       });
+    }
+    // Match Express's case-insensitive routes and optional trailing slash.
+    if (!enabled && /^\/(authorize|token)\/?$/i.test(url.pathname)) {
+      try {
+        if (await blockedGrant(request, url))
+          return new Response(null, { status: 403 });
+      } catch {
+        return new Response(null, { status: 403 });
+      }
     }
     if (
       url.pathname === "/.well-known/security.txt" ||
