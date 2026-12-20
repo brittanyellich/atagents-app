@@ -204,11 +204,15 @@ export function ownerChallenge({
     "owner-chat-v1:" + binding + ":" + phase + ":" + id;
   return {
     // Only the authenticated owner adapter can initiate a PDS request.
-    async begin(pickup, oauth) {
+    async begin(pickup, oauth, ownerTicket) {
       verifyReceiptPin(config);
       requireValid(valid(pickup) && valid(oauth));
       requireValid((await atproto.participantCommitment(connection)) === oauth);
-      const { challenge, terms } = await pds.start({ pickup, oauth });
+      const { challenge, terms } = await pds.start({
+        pickup,
+        oauth,
+        ownerTicket,
+      });
       const packet = { challenge, terms };
       const { digest, until } = checkChallenge(config, packet, pickup, oauth);
       const id = nonce();
@@ -281,7 +285,10 @@ export function ownerChallenge({
           now() < until,
       );
       const dispatch = participantDispatch({
-        pds,
+        pds: {
+          authorize: (call) =>
+            pds.authorize({ ...call, digest, family: grant.family }),
+        },
         atproto,
         bound,
         agent,

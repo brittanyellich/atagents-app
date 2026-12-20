@@ -85,6 +85,7 @@ function fixture() {
   const host = hostApproval(pins, privateKey, oauth);
   const rp = generateKeyPairSync("ed25519");
   const result = {
+    family: "a".repeat(32),
     oauth,
     epoch: nonce(),
     issuer,
@@ -111,7 +112,9 @@ function fixture() {
     createRecord: () => ({ cid: String(++writes) }),
   };
   const pds = {
-    authorize({ session: received, action, agent: did }) {
+    authorize({ session: received, action, agent: did, digest, family }) {
+      assert.equal(digest, state.digest);
+      assert.equal(family, result.family);
       assert.equal(received, session);
       assert.equal(did, agent);
       actions.push(action);
