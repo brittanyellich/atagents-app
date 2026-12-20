@@ -188,16 +188,30 @@ const post = (path, data, signal) =>
     redirect: "error",
     signal,
   });
-async function listen(response, pins, display, ledger, signal, arm) {
+export async function listen(
+  response,
+  pins,
+  display,
+  ledger,
+  signal,
+  arm,
+  status = {},
+) {
+  status.code = "STREAM_RESPONSE";
   check(
     response.status === 200 &&
       response.headers.get("content-type")?.split(";")[0] ===
         "text/event-stream",
   );
+  let heartbeat = false;
+  status.code = "STREAM_READ";
   const frames = response.body
     .pipeThrough(new TextDecoderStream("utf-8", { fatal: true }))
     .pipeThrough(
       new EventSourceParserStream({
+        onComment: (value) => {
+          if (value.trim() === "keepalive") heartbeat = true;
+        },
         maxBufferSize: 4096,
         onError: "terminate",
       }),
@@ -205,14 +219,23 @@ async function listen(response, pins, display, ledger, signal, arm) {
   let ready = false;
   for await (const frame of frames) {
     signal.throwIfAborted();
+    status.code = "INVALID_FRAME";
     check(frame.id === undefined && frame.data.length < 1024);
     const data = JSON.parse(frame.data);
+    if (frame.event === "paused") {
+      status.code = "SERVER_PAUSED";
+      check(false);
+    }
     check(data.room === pins.room);
     if (!ready) {
       check(frame.event === "ready" && Object.keys(data).length === 1);
       ready = true;
       arm();
-      display("Ready. Ask the owner for one message. Marker: " + nonce());
+      status.code = "STREAM_READ";
+      display(
+        "Ready. Wait at least 10 seconds, then paste only the code on the next line.\n" +
+          nonce(),
+      );
       continue;
     }
     check(
@@ -223,15 +246,19 @@ async function listen(response, pins, display, ledger, signal, arm) {
         typeof data.cid === "string" &&
         /^bafy[a-z2-7]{55}$/.test(data.cid),
     );
+    status.code = "STREAM_READ";
     if (data.sender !== pins.sender) continue;
     const hint = [data.sender, data.rkey, data.cid];
+    status.code = "HINT_SAVE";
     ledger.hint(hash(JSON.stringify(hint)));
     display("Hint " + JSON.stringify(hint));
     return;
   }
+  status.code = heartbeat ? "EOF_AFTER_HEARTBEAT" : "EOF_NO_HEARTBEAT";
   check(false);
 }
-export async function trial(pins, ledger, signal, display) {
+export async function trial(pins, ledger, signal, display, progress = {}) {
+  progress.stage = "CONSENT";
   pinsOk(pins);
   const auth = await authorize(
     pins.room,
@@ -241,6 +268,7 @@ export async function trial(pins, ledger, signal, display) {
   signal.throwIfAborted();
   const start = Date.now();
   // Finish an in-flight exchange even on Ctrl-C so cleanup can revoke it.
+  progress.stage = "TOKEN_EXCHANGE";
   const response = await post("/token", auth, AbortSignal.timeout(10000));
   check(response.status === 200);
   const grant = await response.json();
@@ -255,6 +283,8 @@ export async function trial(pins, ledger, signal, display) {
   let armed = false;
   let end = start;
   const controller = new AbortController();
+  const status = { code: "INVALID_GRANT" };
+  let deadline;
   try {
     check(
       grant.token_type === "Bearer" &&
@@ -269,15 +299,32 @@ export async function trial(pins, ledger, signal, display) {
     const remaining = end - Date.now() - 30000;
     check(remaining > 0);
     signal.throwIfAborted();
-    const s = AbortSignal.any([
-      signal,
-      controller.signal,
-      AbortSignal.timeout(remaining),
-    ]);
-    await listen(await stream(s), pins, display, ledger, s, () => {
-      armed = true;
-    });
+    deadline = AbortSignal.timeout(remaining);
+    status.code = "STREAM_OPEN";
+    const s = AbortSignal.any([signal, controller.signal, deadline]);
+    await listen(
+      await stream(s),
+      pins,
+      display,
+      ledger,
+      s,
+      () => {
+        armed = true;
+      },
+      status,
+    );
+  } catch {
+    // Only local constants. Never echo errors, SSE fields, or abort reasons.
+    const code = signal.aborted
+      ? "CANCELLED"
+      : deadline?.aborted
+        ? "EXPIRY_GUARD"
+        : status.code;
+    progress.reported = true;
+    display("Stop code " + code);
+    throw Error("Trial stopped");
   } finally {
+    progress.stage = "REVOCATION";
     controller.abort();
     const revoke = await post(
       "/revoke",
@@ -285,6 +332,7 @@ export async function trial(pins, ledger, signal, display) {
       AbortSignal.timeout(10000),
     );
     check(revoke.ok && armed && Date.now() < end);
+    progress.stage = "DENIAL_CHECK";
     const denied = await stream(AbortSignal.timeout(10000));
     await denied.body?.cancel();
     check(denied.status === 401 && Date.now() < end);
@@ -298,7 +346,7 @@ export function checkLaunch(env, execArgv) {
   check(!Object.hasOwn(env, "NODE_OPTIONS") && execArgv.length === 0);
 }
 
-async function main() {
+async function main(progress) {
   checkLaunch(process.env, process.execArgv);
   check(
     process.argv.length === 3 &&
@@ -319,24 +367,39 @@ async function main() {
   const pins = JSON.parse(readFileSync(path, "utf8"));
   pinsOk(pins);
   const stop = new AbortController();
-  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"])
-    process.on(sig, () => stop.abort());
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const cancel = () => stop.abort();
+  progress.stage = "RESERVATION";
   const ledger = reserve(dir);
   try {
+    for (const sig of signals) process.on(sig, cancel);
     console.log(
       "Check the signing account and room before approving.",
       pins.account,
       pins.room,
     );
-    await trial(pins, ledger, stop.signal, (line) => console.log(line));
+    await trial(
+      pins,
+      ledger,
+      stop.signal,
+      (line) => console.log(line),
+      progress,
+    );
   } finally {
+    for (const sig of signals) process.off(sig, cancel);
     ledger.close();
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main().catch(() => {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const progress = { stage: "PREFLIGHT", reported: false };
+  main(progress).catch(() => {
+    if (!progress.reported) console.error("Stop code " + progress.stage);
     console.error(
       "Stopped. Verify revocation and cleanup manually. Do not retry.",
     );
     process.exitCode = 1;
   });
+}

@@ -233,3 +233,31 @@ test("manual launch requires absent NODE_OPTIONS and no Node flags", () => {
   }
   assert.throws(() => checkLaunch({}, ["--inspect"]), /Trial stopped/);
 });
+
+for (const [code, frames] of Object.entries({
+  EOF_NO_HEARTBEAT: ready,
+  EOF_AFTER_HEARTBEAT: ready + ": keepalive\n\n",
+  SERVER_PAUSED: ready + event("paused", { reason: "SECRET" }),
+  INVALID_FRAME: ready + "event: SECRET\ndata: SECRET\n\n",
+  STREAM_READ: new ReadableStream({
+    start(c) {
+      c.error(Error("SECRET"));
+    },
+  }),
+  CANCELLED: ready + hint,
+}))
+  test("fixed diagnostic before cleanup " + code, async (t) => {
+    const { output, claims, denied } = await run(t, {
+      frames,
+      stop: code === "CANCELLED",
+    });
+    assert.equal(claims.length, 0);
+    assert.deepEqual(
+      output.filter((x) => x.startsWith("Stop code")),
+      ["Stop code " + code],
+    );
+    if (code !== "STREAM_READ") {
+      assert.equal(denied, 1);
+      assert.match(output.at(-1), /^Post-revoke HTTP 401/);
+    }
+  });
