@@ -1,4 +1,5 @@
 // Standalone manual trial. No runtime SDK, agent tools, daemon or token store.
+import { pauseCode } from "../src/event-pause.js";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -223,7 +224,8 @@ export async function listen(
     check(frame.id === undefined && frame.data.length < 1024);
     const data = JSON.parse(frame.data);
     if (frame.event === "paused") {
-      status.code = "SERVER_PAUSED";
+      const reason = pauseCode(data?.code);
+      status.code = reason === "OTHER" ? "SERVER_PAUSED" : "SERVER_" + reason;
       check(false);
     }
     check(data.room === pins.room);

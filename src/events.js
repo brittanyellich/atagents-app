@@ -1,3 +1,4 @@
+import { pauseCode } from "./event-pause.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { isValidDid } from "@atproto/syntax";
 import { parseRoom, RoomError } from "./rooms.js";
@@ -89,6 +90,10 @@ export function createEvents({
   }
 
   function stop(sub, event, data) {
+    if (sub.identifiersOnly) {
+      data = { code: event === "access-lost" ? "MEMBERSHIP" : data.code };
+      event = "paused";
+    }
     if (sub.closed) return;
     sub.send(event, data);
     remove(sub);
@@ -144,7 +149,7 @@ export function createEvents({
       do {
         sub.dirty = false;
         if (sub.identifiersOnly && !(await sub.authorized().catch(() => false)))
-          return stop(sub, "paused", {});
+          return stop(sub, "paused", { code: "DELIVERY_AUTH" });
         let page;
         try {
           page = await (sub.pilotRooms ?? rooms).history(sub.actor, sub.room, {
@@ -152,14 +157,15 @@ export function createEvents({
             ...(sub.identifiersOnly && { identifiersOnly: true }),
           });
         } catch (error) {
-          if (sub.identifiersOnly) return stop(sub, "paused", {});
+          if (sub.identifiersOnly)
+            return stop(sub, "paused", { code: "HISTORY" });
           return failure(sub, error);
         }
         if (sub.closed) return;
         if (sub.authorized && !(await sub.authorized().catch(() => false))) {
           return stop(sub, "paused", {
             room: sub.room,
-            code: "ReconnectRequired",
+            code: sub.identifiersOnly ? "HISTORY_AUTH" : "ReconnectRequired",
           });
         }
         if (sub.closed) return;
@@ -169,8 +175,9 @@ export function createEvents({
         if (sub.identifiersOnly) {
           // No history on open. Only an in-memory watermark, never a client cursor.
           if (!sub.cursor || page.room !== sub.room)
-            return stop(sub, "paused", {});
+            return stop(sub, "paused", { code: "WATERMARK" });
           if (fresh) {
+            if (sub.flow?.pending) await sub.flow.pending;
             emit(sub, "ready", { room: sub.room });
             continue;
           }
@@ -190,12 +197,17 @@ export function createEvents({
               !/^bafy[a-z2-7]{55}$/.test(cid)
             )
               continue;
-            try {
-              await rooms.checkEventMember(sub.actor, sub.room);
-              if (!(await sub.authorized())) return stop(sub, "paused", {});
-            } catch {
-              return stop(sub, "paused", {});
-            }
+            do {
+              if (sub.flow?.pending) await sub.flow.pending;
+              if (sub.closed) return;
+              try {
+                await rooms.checkEventMember(sub.actor, sub.room);
+              } catch {
+                return stop(sub, "paused", { code: "MEMBERSHIP" });
+              }
+              if (!(await sub.authorized().catch(() => false)))
+                return stop(sub, "paused", { code: "DELIVERY_REAUTH" });
+            } while (sub.flow?.pending);
             emit(sub, "new-message", { room: sub.room, sender, rkey, cid });
           }
           continue;
@@ -282,7 +294,11 @@ export function createEvents({
           if (sub.connection === connection)
             stop(sub, "paused", {
               room: sub.room,
-              code: sub.agent ? "ReconnectRequired" : "SessionExpired",
+              code: sub.identifiersOnly
+                ? "DISCONNECTED"
+                : sub.agent
+                  ? "ReconnectRequired"
+                  : "SessionExpired",
             });
       }
     },
@@ -322,6 +338,7 @@ export function createEvents({
       authorized,
       hints,
       identifiersOnly,
+      flow,
       send,
       close,
       onSubscribed,
@@ -344,6 +361,7 @@ export function createEvents({
         authorized,
         hints: Boolean(agent && hints),
         identifiersOnly,
+        flow,
         members: [],
         send,
         close,
@@ -385,28 +403,60 @@ export async function streamEvents(
     "Cache-Control": "no-store",
     "X-Accel-Buffering": "no",
   });
-  res.write(": stream\n\n");
+  const flow = {};
   let done = false;
   let unsubscribe;
   const close = () => {
     if (done) return;
     done = true;
+    flow.release?.();
     clearInterval(keepalive);
     clearTimeout(lifetime);
     unsubscribe?.();
     res.end();
   };
-  const send = (event, data, id) =>
-    done
-      ? false
-      : res.write(
-          (id ? "id: " + id + "\n" : "") +
-            "event: " +
-            event +
-            "\ndata: " +
-            JSON.stringify(data) +
-            "\n\n",
-        );
+  // A false write accepted the frame. Never resend it or queue more hints.
+  function write(chunk) {
+    if (res.write(chunk) !== false) return true;
+    if (!identifiersOnly) return false;
+    if (flow.pending) return true;
+    const { promise, resolve } = Promise.withResolvers();
+    flow.pending = promise;
+    const release = () => {
+      clearTimeout(timer);
+      res.off("drain", release);
+      flow.pending = flow.release = undefined;
+      resolve();
+    };
+    const timer = setTimeout(() => pause("SlowClient"), 15000);
+    timer.unref?.();
+    flow.release = release;
+    res.once("drain", release);
+    return true;
+  }
+  function pause(reason) {
+    if (done) return;
+    const code = pauseCode(reason);
+    console.warn("event-stream paused " + code);
+    // The terminal frame is bounded and ends the response even under pressure.
+    res.write("event: paused\ndata: " + JSON.stringify({ code }) + "\n\n");
+    close();
+  }
+  function send(event, data, id) {
+    if (done) return false;
+    if (identifiersOnly && event === "paused") {
+      pause(data.code);
+      return true;
+    }
+    return write(
+      (id ? "id: " + id + "\n" : "") +
+        "event: " +
+        event +
+        "\ndata: " +
+        JSON.stringify(data) +
+        "\n\n",
+    );
+  }
   let checking = false;
   const keepalive = setInterval(async () => {
     if (pilotRooms || identifiersOnly) {
@@ -414,9 +464,10 @@ export async function streamEvents(
       checking = true;
       const ok = await authorized().catch(() => false);
       checking = false;
-      if (!ok || done) return close();
+      if (done) return;
+      if (!ok) return identifiersOnly ? pause("KEEPALIVE_AUTH") : close();
     }
-    if (res.write(": keepalive\n\n") === false) close();
+    if (!flow.pending && write(": keepalive\n\n") === false) close();
   }, KEEPALIVE_MS);
   keepalive.unref?.();
   // Streams end now and then so a new deploy takes over; the client
@@ -435,7 +486,11 @@ export async function streamEvents(
     close();
   });
   try {
+    write(": stream\n\n");
+    if (flow.pending) await flow.pending;
+    if (done) return;
     unsubscribe = await events.subscribe({
+      flow,
       actor,
       room: typeof query.room === "string" ? query.room : undefined,
       cursor:
@@ -458,7 +513,7 @@ export async function streamEvents(
     });
     if (done) unsubscribe();
   } catch (error) {
-    if (identifiersOnly) return close();
+    if (identifiersOnly) return pause("SUBSCRIBE");
     send("paused", {
       code: error instanceof RoomError ? error.code : "Unavailable",
       message: error instanceof RoomError ? error.message : undefined,
