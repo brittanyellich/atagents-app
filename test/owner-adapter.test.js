@@ -88,8 +88,9 @@ test("separate pinned mTLS peers, one request per authorization, no fallback", a
   const dir = mkdtempSync(tmpdir() + "/chat-peer-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const a = await endpoint(t, dir, "bridge"),
-    b = await endpoint(t, dir, "rp");
-  const { pds, authority } = approvalPeers(a.config, b.config);
+    b = await endpoint(t, dir, "rp"),
+    h = await endpoint(t, dir, "host");
+  const { pds, authority } = approvalPeers(a.config, b.config, h.config);
   const digest = nonce(),
     session = nonce(),
     oauth = nonce(),
@@ -111,16 +112,27 @@ test("separate pinned mTLS peers, one request per authorization, no fallback", a
     (await pds.start({ ownerTicket: nonce(), pickup: nonce(), oauth })).terms,
     "terms",
   );
-  a.state.result = { digest, verified: true };
+  h.state.result = { digest, verified: true };
   assert.equal(
     await pds.verifyHost({ digest, signature: "a".repeat(86) }),
     true,
   );
+  assert.deepEqual(h.calls, [
+    ["/v1/chat/prove", { digest, signature: "a".repeat(86) }],
+  ]);
+  assert.equal(a.calls.length, 1);
+  assert.throws(() => approvalPeers(a.config, b.config, a.config));
+  assert.throws(() => approvalPeers(a.config, b.config));
   a.state.result = { digest, family, oauth, session, epoch: nonce() };
   assert.equal(
     (await pds.redeem({ verifier: nonce(), digest, oauth })).session,
     session,
   );
+  assert.deepEqual(Object.keys(a.calls.at(-1)[1]).sort(), [
+    "digest",
+    "oauth",
+    "verifier",
+  ]);
   a.state.result = facts;
   assert.equal((await pds.authorize(args)).oauth, oauth);
   assert.deepEqual(a.calls.at(-1), ["/v1/chat/authorize", { session, action }]);
@@ -146,18 +158,27 @@ test("separate pinned mTLS peers, one request per authorization, no fallback", a
   await assert.rejects(pds.authorize(args));
   const count = a.calls.length;
   await assert.rejects(
-    approvalPeers({ ...a.config, pin: nonce() }, b.config).pds.authorize(args),
+    approvalPeers(
+      { ...a.config, pin: nonce() },
+      b.config,
+      h.config,
+    ).pds.authorize(args),
   );
   await assert.rejects(
     approvalPeers(
       { ...a.config, cert: b.config.cert, key: b.config.key },
       { ...b.config, cert: a.config.cert, key: a.config.key },
+      h.config,
     ).pds.authorize(args),
   );
   await assert.rejects(pds.authorize({ ...args, signal: AbortSignal.abort() }));
   assert.equal(a.calls.length, count);
-  assert.throws(() => approvalPeers(a.config, a.config));
+  assert.throws(() => approvalPeers(a.config, a.config, h.config));
   assert.throws(() =>
-    approvalPeers({ ...a.config, origin: a.config.origin + "/path" }, b.config),
+    approvalPeers(
+      { ...a.config, origin: a.config.origin + "/path" },
+      b.config,
+      h.config,
+    ),
   );
 });

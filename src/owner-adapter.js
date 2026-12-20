@@ -115,16 +115,18 @@ function channel(settings) {
   }
 }
 
-// The authenticated PDS-side bridge owns the full session and device seal.
-// A start ticket is a short-lived single-use reference bound to both
-// commitments by that bridge, never a browser credential.
-export function approvalPeers(bridge, rp) {
-  const a = channel(bridge),
-    b = channel(rp);
+// The PDS alone holds the owner session and device seal. Proof goes to
+// the dedicated host adapter, never to the reservation bridge.
+export function approvalPeers(bridge, rp, host) {
+  const peers = [bridge, rp, host];
+  const channels = peers.map(channel);
+  const [a, b, proof] = channels;
   requireAdapter(
-    bridge.origin !== rp.origin &&
-      bridge.pin !== rp.pin &&
-      !a.client.equals(b.client),
+    new Set(peers.map((p) => p.origin)).size === 3 &&
+      new Set(peers.map((p) => p.pin)).size === 3 &&
+      channels.every((ch, i) =>
+        channels.slice(0, i).every((other) => !other.client.equals(ch.client)),
+      ),
   );
   return {
     pds: {
@@ -143,7 +145,10 @@ export function approvalPeers(bridge, rp) {
             typeof signature === "string" &&
             /^[\w-]{86}$/.test(signature),
         );
-        const result = await a.post("/v1/chat/prove", { digest, signature });
+        const result = await proof.post("/v1/chat/prove", {
+          digest,
+          signature,
+        });
         return result.verified === true && result.digest === digest;
       },
       async redeem({ digest, verifier, oauth }) {
@@ -232,6 +237,7 @@ export function approvalPeers(bridge, rp) {
 export function chatApproval({
   bridge,
   rp,
+  host,
   pins,
   store,
   atproto,
@@ -239,7 +245,7 @@ export function chatApproval({
   spaces,
   changed,
 }) {
-  const { pds, authority } = approvalPeers(bridge, rp);
+  const { pds, authority } = approvalPeers(bridge, rp, host);
   return ownerChallenge({
     pins,
     store,

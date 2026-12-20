@@ -262,6 +262,14 @@ export function createAtproto(
     },
     participantCommitment: (connection) =>
       prepareConnection(sessions, connection),
+    bindParticipant: (binding, digest) =>
+      bindParticipant(
+        sessions,
+        binding,
+        digest,
+        (id, exact, agent, wrapFetch) =>
+          client(id, exact, wrapFetch).restore(agent),
+      ),
     restoreBound: (binding) =>
       restoreParticipant(sessions, binding, (id, exact, agent, wrapFetch) =>
         client(id, exact, wrapFetch).restore(agent),
@@ -273,13 +281,31 @@ export function createAtproto(
 // Queue the complete restore and each complete request, including both live
 // reads, outside the SDK lock. Sharing the SDK lock here would deadlock.
 const pending = new Map();
-export async function restoreParticipant(
+export function restoreParticipant(sessions, binding, restore) {
+  return withParticipant(sessions, binding, restore);
+}
+
+// A single, fixed-purpose PDS operation. Never expose this through the
+// Spaces fetch handler or allow the caller to supply a URL or headers.
+export async function bindParticipant(sessions, binding, digest, restore) {
+  if (
+    typeof digest !== "string" ||
+    !/^[A-Za-z0-9_-]{43}$/.test(digest) ||
+    Buffer.from(digest, "base64url").toString("base64url") !== digest
+  ) {
+    throw Error("Participant connection unavailable");
+  }
+  return withParticipant(sessions, binding, restore, digest);
+}
+
+async function withParticipant(
   sessions,
   { id, agent, issuer, oauth },
   restore,
+  digest,
 ) {
   const key = JSON.stringify([id, agent]);
-  // One SDK client per bound wrapper. Start the budget after dequeue and
+  // One SDK client per bound wrapper. Start the budget before enqueue and
   // share it across discovery, token retries and the resource request.
   // Abort I/O, never race the SDK's rotation save or release its lock early.
   let deadline;
@@ -290,11 +316,14 @@ export async function restoreParticipant(
     signal.throwIfAborted();
     return transport(input, { ...init, signal });
   };
-  async function run(fn) {
+  async function run(fn, caller) {
+    const budget = AbortSignal.timeout(30000);
+    const signal = caller ? AbortSignal.any([caller, budget]) : budget;
     const current = (pending.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
-        deadline = AbortSignal.timeout(30000);
+        signal.throwIfAborted();
+        deadline = signal;
         try {
           return await fn();
         } finally {
@@ -326,6 +355,19 @@ export async function restoreParticipant(
       if (Date.parse(tokenSet.expires_at) <= Date.now()) throw Error();
     };
     await live(true);
+    if (digest !== undefined) {
+      const path = "/account/chat/participant/" + digest;
+      const response = await session.fetchHandler(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connection: id }),
+        redirect: "error",
+        signal: deadline,
+      });
+      if (response.status !== 204 || response.redirected) throw Error();
+      await live(false);
+      return true;
+    }
     return Object.freeze({
       did: agent,
       async fetchHandler(path, init) {
@@ -345,7 +387,7 @@ export async function restoreParticipant(
           });
           await live(false);
           return response;
-        });
+        }, init?.signal);
       },
     });
   });
