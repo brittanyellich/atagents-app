@@ -7,6 +7,7 @@ import {
   readFileSync,
   readSync,
 } from "node:fs";
+import { isatty } from "node:tty";
 import { pathToFileURL } from "node:url";
 
 const unsafe =
@@ -185,7 +186,17 @@ export function readAcknowledgement() {
       "Only on an approved workstation, type ACKNOWLEDGE MAIN MAC to continue.",
     );
     const buf = Buffer.alloc(64);
-    const n = readSync(fd, buf);
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    let n;
+    for (let retries = 0; ; retries++) {
+      try {
+        n = readSync(fd, buf);
+        break;
+      } catch (error) {
+        if (error.code !== "EAGAIN" || retries >= 100) throw error;
+        Atomics.wait(wait, 0, 0, 50);
+      }
+    }
     if (!n || buf[n - 1] !== 10) fail();
     return buf.toString("utf8", 0, n - 1);
   } finally {
@@ -202,8 +213,8 @@ if (
     if (
       process.platform !== "darwin" ||
       process.getuid() !== 0 ||
-      !process.stdin.isTTY ||
-      !process.stderr.isTTY ||
+      !isatty(0) ||
+      !isatty(2) ||
       !["pilot", "dedicated", "collector"].includes(mode) ||
       process.argv.length !== 4
     )
