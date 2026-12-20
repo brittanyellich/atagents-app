@@ -95,6 +95,7 @@ export function createApp({
   store = (_name, ttl) => expiringStore(ttl),
   identity,
   events,
+  eventGrants = false,
   iris,
 }) {
   const app = express();
@@ -129,6 +130,22 @@ export function createApp({
     };
   }
 
+  // Never let an events credential fall through to browser cookies, public
+  // callbacks, or a different authorization mechanism.
+  app.use((req, res, next) => {
+    if (
+      /^Bearer\s+evt\./i.test(req.get("authorization") ?? "") &&
+      !(
+        eventGrants &&
+        rooms &&
+        events &&
+        req.method === "GET" &&
+        req.path === "/mcp/events"
+      )
+    )
+      return res.sendStatus(403);
+    next();
+  });
   app.disable("x-powered-by");
   app.set("trust proxy", secure);
 
@@ -169,6 +186,7 @@ export function createApp({
       rooms,
       store,
       events,
+      eventGrants,
       iris,
       onConnect: async (did) => {
         const binding = await identity?.agentOf(did);

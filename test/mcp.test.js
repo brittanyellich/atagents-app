@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
+import { createEvents } from "../src/events.js";
 import { createApp } from "../src/app.js";
 import { serverInstructions } from "../src/agents.js";
 import { MCP_SCOPE } from "../src/mcp.js";
@@ -60,7 +61,16 @@ function fakeRooms(calls) {
   };
 }
 
-async function connect(t, { identity, events } = {}) {
+async function connect(
+  t,
+  {
+    identity,
+    events,
+    eventGrants = false,
+    request = { scope: "chat" },
+    refused = false,
+  } = {},
+) {
   const calls = [];
   const atproto = fakeAtproto();
   const server = createApp({
@@ -69,6 +79,7 @@ async function connect(t, { identity, events } = {}) {
     rooms: fakeRooms(calls),
     identity,
     events,
+    eventGrants,
   }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await new Promise((r) => server.once("listening", r));
@@ -100,9 +111,17 @@ async function connect(t, { identity, events } = {}) {
         code_challenge: challenge,
         code_challenge_method: "S256",
         state: "s1",
-        scope: "chat",
+        ...request,
       }),
   );
+  if (refused) {
+    assert.equal(
+      new URL(auth.headers.get("location"), base).searchParams.get("error"),
+      "invalid_grant",
+    );
+    assert.equal(atproto.requests.size, 0);
+    return;
+  }
   assert.equal(auth.status, 303);
   const cookie = auth.headers.getSetCookie()[0].split(";")[0];
   const transaction = new URL(
@@ -119,6 +138,11 @@ async function connect(t, { identity, events } = {}) {
   });
   assert.equal(page.status, 200);
   const html = await page.text();
+  if (request.scope === "chat:events") {
+    assert.ok(html.includes(ROOM));
+    assert.match(html, /chat:events/);
+    assert.doesNotMatch(html, /It can read messages and post/);
+  }
   assert.ok(html.includes('href="/style.css"'));
   assert.ok(html.includes('class="brand"'));
   for (const asset of [
@@ -510,3 +534,205 @@ for (const active of [true, false])
       assert.ok([400, 401].includes((await swap(token)).status));
     },
   );
+
+const request = { scope: "chat:events", room: ROOM };
+test("event grants are opt-in and require one exact canonical room and scope", async (t) => {
+  const events = fakeEvents([]);
+  await connect(t, { events, request, refused: true });
+  for (const invalid of [
+    { scope: "chat:events" },
+    { ...request, room: "*" },
+    { ...request, room: ROOM + ",other" },
+    { ...request, scope: "chat" },
+    { ...request, scope: "chat chat:events" },
+    { ...request, scope: "chat:events chat:events" },
+  ])
+    await connect(t, {
+      events,
+      eventGrants: true,
+      request: invalid,
+      refused: true,
+    });
+});
+
+test("events-only bearer cannot invoke tools, browser, callback, or cursor endpoints", async (t) => {
+  const seen = [];
+  const { go, tokens, rpc, calls, client_id } = await connect(t, {
+    events: fakeEvents(seen),
+    eventGrants: true,
+    request,
+  });
+  assert.equal(tokens.scope, request.scope);
+  assert.equal(tokens.expires_in, 1800);
+  assert.equal(tokens.refresh_token, undefined);
+  const headers = { authorization: "Bearer " + tokens.access_token };
+  const path = "/mcp/events?room=" + encodeURIComponent(ROOM);
+  for (const [method, paths] of [
+    [
+      "GET",
+      [
+        "/mcp",
+        "/mcp/events",
+        path + "x",
+        path + "&room=" + ROOM,
+        ...["cursor=x", "all=1", "hints=1", "did=other"].map(
+          (q) => path + "&" + q,
+        ),
+        "/api/session",
+        "/api/accounts",
+        "/api/connections",
+        "/api/agents",
+        "/api/avatar",
+        "/api/resolve",
+        "/api/room/events",
+        "/api/rooms",
+        "/api/room",
+        "/api/room/history",
+        "/api/room/members",
+        "/api/invitations",
+        "/oauth/callback",
+        "/authorize",
+        "/oauth/connect",
+        "/",
+      ],
+    ],
+    [
+      "POST",
+      [
+        path,
+        "/mcp",
+        "/mcp/ack",
+        "/mcp/cursor",
+        "/api/room/messages",
+        "/api/rooms",
+        "/api/room/invites",
+        "/api/invitations/accept",
+        "/api/room/members/remove",
+        "/api/connections/revoke",
+        "/signin",
+        "/signout",
+        "/connect/chat",
+        "/connect/owner",
+        "/oauth/connect",
+        "/register",
+        "/token",
+        "/revoke",
+        "/xrpc/com.atproto.space.notifySpaceUpdate",
+        "/xrpc/com.atproto.space.confirmRegistration",
+      ],
+    ],
+    ["HEAD", [path]],
+    ["DELETE", ["/mcp", path]],
+  ])
+    for (const url of paths)
+      assert.equal((await go(url, { method, headers })).status, 403, url);
+  assert.equal(
+    (await go(path, { headers: { ...headers, "Last-Event-ID": "old" } }))
+      .status,
+    403,
+  );
+  for (const method of ["initialize", "tools/list", "tools/call"])
+    assert.equal((await rpc(method, { name: "send" })).status, 403);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(seen, []);
+  assert.equal(
+    (
+      await go("/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id,
+          grant_type: "refresh_token",
+          refresh_token: tokens.access_token,
+          scope: "chat",
+        }),
+      })
+    ).status,
+    400,
+  );
+});
+
+test("events-only SSE starts at the current watermark and sends identifiers only until revoked", async (t) => {
+  const cid = "bafy" + "a".repeat(55);
+  const msg = {
+    authorDid: OWNER,
+    messageId: "abc",
+    cid,
+    text: "SECRET",
+    createdAt: "SECRET",
+  };
+  let checks = 0;
+  const events = createEvents({
+    rooms: {
+      async history(actor, room, options) {
+        assert.equal(actor, AGENT);
+        assert.equal(room, ROOM);
+        assert.equal(options.identifiersOnly, true);
+        return {
+          room,
+          messages: [{ ...msg, authorDid: AGENT }, { ...msg, cid: "bad" }, msg],
+          resumeCursor: "PRIVATE",
+        };
+      },
+      async checkEventMember(actor, room) {
+        assert.equal(actor, AGENT);
+        assert.equal(room, ROOM);
+        checks++;
+      },
+    },
+    coalesceMs: 1,
+  });
+  const { go, tokens, client_id } = await connect(t, {
+    events,
+    eventGrants: true,
+    request,
+  });
+  const path = "/mcp/events?room=" + encodeURIComponent(ROOM);
+  const headers = { authorization: "Bearer " + tokens.access_token };
+  const res = await go(path, { headers, signal: AbortSignal.timeout(4000) });
+  assert.equal(res.status, 200);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let raw = "";
+  while (!raw.includes("event: ready")) {
+    const { done, value } = await reader.read();
+    assert.ok(!done);
+    raw += value;
+  }
+  assert.equal(
+    raw,
+    ": stream\n\nevent: ready\ndata: " +
+      JSON.stringify({ room: ROOM }) +
+      "\n\n",
+  );
+  events.changed(ROOM, { change: "joined", did: STRANGER });
+  events.changed(ROOM, { change: "message" });
+  while (!raw.includes("event: new-message")) {
+    const { done, value } = await reader.read();
+    assert.ok(!done);
+    raw += value;
+  }
+  assert.equal(checks, 1);
+  assert.ok(
+    raw.endsWith(
+      "event: new-message\ndata: " +
+        JSON.stringify({ room: ROOM, sender: OWNER, rkey: "abc", cid }) +
+        "\n\n",
+    ),
+  );
+  assert.equal(
+    (
+      await go("/revoke", {
+        method: "POST",
+        body: new URLSearchParams({ client_id, token: tokens.access_token }),
+      })
+    ).status,
+    200,
+  );
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    raw += value;
+  }
+  assert.doesNotMatch(raw, /SECRET|PRIVATE|members|resumeCursor|\nid:/);
+  assert.equal(events.size(), 0);
+  assert.equal((await go(path, { headers })).status, 401);
+});

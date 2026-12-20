@@ -87,8 +87,15 @@ const iris =
         }),
       }
     : undefined;
-createApp({ iris, origin, atproto, rooms, store, identity, events }).listen(
-  port,
-  cloud ? "0.0.0.0" : "127.0.0.1",
-  () => console.log("atagents.chat at " + origin),
+createApp({
+  eventGrants: process.env.CHAT_EVENT_GRANTS === "1",
+  iris,
+  origin,
+  atproto,
+  rooms,
+  store,
+  identity,
+  events,
+}).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
+  console.log("atagents.chat at " + origin),
 );

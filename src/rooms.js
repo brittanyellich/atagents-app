@@ -322,6 +322,9 @@ export function createRooms({
   }
 
   return {
+    async checkEventMember(actor, room) {
+      await admit(actor, room);
+    },
     forIris(id) {
       return createRooms({
         spaces,
@@ -564,7 +567,11 @@ export function createRooms({
     //  - cursor: "" reads everything and returns resumeCursor; passing
     //    resumeCursor back returns only messages committed since.
     //  - pageCursor: "" starts a bounded scan; nextCursor continues it.
-    async history(actor, roomUri, { cursor, pageCursor } = {}) {
+    async history(
+      actor,
+      roomUri,
+      { cursor, pageCursor, identifiersOnly } = {},
+    ) {
       const { room, credential } = await admit(actor, roomUri, {
         share: true,
       });
@@ -601,6 +608,13 @@ export function createRooms({
           const now = {};
           for (const { repo, repoRev } of repos) {
             now[repo] = repoRev;
+            // A newly visible writer has no safe lower bound. Start at
+            // this revision rather than replaying its entire history.
+            if (
+              identifiersOnly &&
+              (typeof revs[repo] !== "string" || !revs[repo])
+            )
+              continue;
             if (revs[repo] === repoRev) continue;
             const ops = await paginate(async (opsCursor) => {
               const page = await spaces.listRepoOps(credential, repo, {
@@ -612,7 +626,9 @@ export function createRooms({
             for (const op of ops)
               if (op.collection === MESSAGE && op.value && !op.prev)
                 messages.push({
-                  ...message(repo, op),
+                  ...(identifiersOnly
+                    ? { authorDid: repo, messageId: op.rkey, cid: op.cid }
+                    : message(repo, op)),
                   committedRev: op.rev,
                 });
           }
@@ -632,7 +648,8 @@ export function createRooms({
         const revs = {};
         for (const { repo, repoRev } of repos) {
           revs[repo] = repoRev;
-          messages.push(...(await allMessages(credential, repo)));
+          if (!identifiersOnly)
+            messages.push(...(await allMessages(credential, repo)));
         }
         messages.sort(order);
         return {

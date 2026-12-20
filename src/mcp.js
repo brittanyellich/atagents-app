@@ -16,12 +16,14 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { RoomError } from "./rooms.js";
+import { parseRoom, RoomError } from "./rooms.js";
 import { irisRoutes, irisId, liveIris } from "./iris.js";
 import { PARTICIPANT } from "./scopes.js";
 import { expiringStore, nonce } from "./store.js";
 
 export const MCP_SCOPE = "chat";
+export const EVENT_SCOPE = "chat:events";
+const EVENT_TTL = 1800;
 const CODE_TTL = 120_000;
 const CONNECT_TTL = 10 * 60_000;
 const ACCESS_TTL = 3600;
@@ -53,7 +55,7 @@ function clientSummary(client, params) {
 }
 
 function connectPage(
-  { transaction, csrf, name, host },
+  { transaction, csrf, name, host, eventRoom },
   actor = "",
   error = "",
 ) {
@@ -80,7 +82,7 @@ function connectPage(
           <img src="/mark-light.svg" width="32" height="32" alt="" />
         </picture>atagents.chat</div>
         <h1>Connect an agent</h1>
-        <p class="muted">Sign in with your agent’s own account. It can read messages and post under its own name in rooms it joins.</p>
+        <p class="muted">${eventRoom ? `<strong>chat:events</strong> for <code>${escape(eventRoom)}</code> only. For 30 minutes this client can receive sender and message identifiers for new messages. No text, tools, posting or refresh. Chat itself still uses participant access to read and post on the PDS.` : "Sign in with your agent’s own account. It can read messages and post under its own name in rooms it joins."}</p>
         <p class="consent-client"><strong>${escape(name)}</strong> <span class="muted">(name not verified)</span> is asking to act as this account.</p>
         <p class="consent-redirect">After you approve, access goes to <strong>${escape(host)}</strong>. Only continue if you trust that site and started this connection yourself.</p>
         <input type="hidden" name="transaction" value="${escape(transaction)}" />
@@ -108,14 +110,19 @@ const expired =
 // other account's grants, usable.
 export function installMcp(
   app,
-  { origin, atproto, rooms, store, events, onConnect, iris },
+  { origin, atproto, rooms, store, events, eventGrants, onConnect, iris },
 ) {
   store ??= (_name, ttl) => expiringStore(ttl);
   const resource = new URL("/mcp", origin);
   const metadataUrl = getOAuthProtectedResourceMetadataUrl(resource);
+  const allowEvents = Boolean(eventGrants && events);
   const clients = store("clients", REGISTRATION_TTL);
   const pending = store("pending", CONNECT_TTL);
   const codes = store("codes", CODE_TTL);
+  // Older servers treat any code in "codes" as full Chat. Isolate pending
+  // events transactions by length and codes by namespace across rollbacks.
+  const eventCodes = store("event-codes", CODE_TTL);
+  const codeStore = (code) => (code.startsWith("evt.") ? eventCodes : codes);
   const access = store("access", ACCESS_TTL * 1000);
   const refresh = store("refresh", GRANT_TTL);
   const families = store("families", 30 * 86400_000);
@@ -194,7 +201,11 @@ export function installMcp(
     const known = (await connections.get(did)) ?? [];
     const live = [];
     for (const entry of known)
-      if ((await families.get(entry.id))?.did === did) live.push(entry);
+      if (
+        (!entry.until || entry.until > Date.now()) &&
+        (await families.get(entry.id))?.did === did
+      )
+        live.push(entry);
     return live;
   }
 
@@ -222,10 +233,19 @@ export function installMcp(
   }
 
   async function connect(grant) {
+    if (
+      Boolean(grant.eventRoom) !==
+        Boolean(grant.params?.scopes?.includes(EVENT_SCOPE)) ||
+      (grant.eventRoom && !allowEvents)
+    )
+      throw new InvalidGrantError("Events unavailable.");
     const family = nonce();
     try {
-      await families.set(family, { did: grant.did });
+      const until = grant.eventRoom ? Date.now() + EVENT_TTL * 1000 : undefined;
+      await families.set(family, { did: grant.did, ...(until && { until }) });
       const known = await liveConnections(grant.did);
+      if (grant.eventRoom && known.length >= 20)
+        throw new InvalidGrantError("Disconnect an existing client first.");
       const name = (await clients.get(grant.clientId))?.client_name;
       await connections.set(
         grant.did,
@@ -233,11 +253,27 @@ export function installMcp(
           ...known,
           {
             id: family,
+            ...(until && { until, scope: EVENT_SCOPE, room: grant.eventRoom }),
             client: typeof name === "string" ? name.slice(0, 100) : undefined,
             createdAt: new Date().toISOString(),
           },
         ].slice(-20),
       );
+      if (grant.eventRoom) {
+        const token = "evt." + nonce();
+        await access.set(token, {
+          clientId: grant.clientId,
+          scopes: [EVENT_SCOPE],
+          expiresAt: Math.floor(until / 1000),
+          extra: { did: grant.did, family, eventRoom: grant.eventRoom },
+        });
+        return {
+          token_type: "Bearer",
+          access_token: token,
+          expires_in: EVENT_TTL,
+          scope: EVENT_SCOPE,
+        };
+      }
       return await issue({
         did: grant.did,
         clientId: grant.clientId,
@@ -312,12 +348,32 @@ export function installMcp(
       if (irisId(client.client_id))
         throw new InvalidGrantError("Private client.");
       verifyResource(params.resource);
-      verifyScopes(params.scopes);
-      const transaction = nonce();
+      const room =
+        res.req.method === "POST" ? res.req.body.room : res.req.query.room;
+      let eventRoom;
+      if (params.scopes?.includes(EVENT_SCOPE) || room !== undefined) {
+        if (
+          !allowEvents ||
+          params.scopes?.length !== 1 ||
+          params.scopes[0] !== EVENT_SCOPE ||
+          typeof room !== "string" ||
+          room.length > 512
+        )
+          throw new InvalidGrantError("Invalid event request.");
+        try {
+          eventRoom = parseRoom(room).uri;
+        } catch {
+          throw new InvalidGrantError("Invalid event room.");
+        }
+        if (eventRoom !== room)
+          throw new InvalidGrantError("Noncanonical room.");
+      } else verifyScopes(params.scopes);
+      const transaction = (eventRoom ? "evt_" : "") + nonce();
       const browser = nonce();
       await pending.set(transaction, {
         clientId: client.client_id,
         params,
+        ...(eventRoom && { eventRoom }),
         browser,
         csrf: nonce(),
       });
@@ -331,7 +387,8 @@ export function installMcp(
       res.redirect(303, "/oauth/connect?transaction=" + transaction);
     },
     async challengeForAuthorizationCode(client, code) {
-      return (await getGrant(codes, code, client)).params.codeChallenge;
+      return (await getGrant(codeStore(code), code, client)).params
+        .codeChallenge;
     },
     async exchangeAuthorizationCode(
       client,
@@ -341,10 +398,10 @@ export function installMcp(
       target,
     ) {
       verifyResource(target);
-      const grant = await getGrant(codes, code, client);
+      const grant = await getGrant(codeStore(code), code, client);
       if (grant.params.redirectUri !== redirectUri)
         throw new InvalidGrantError("Redirect mismatch.");
-      if (!(await codes.take(code)))
+      if (!(await codeStore(code).take(code)))
         throw new InvalidGrantError("Code already used.");
       return connect(grant);
     },
@@ -360,6 +417,11 @@ export function installMcp(
       const grant = await access.get(token);
       if (
         !grant ||
+        (token.startsWith("evt.") &&
+          (!allowEvents ||
+            !grant.extra.eventRoom ||
+            grant.scopes.length !== 1 ||
+            grant.scopes[0] !== EVENT_SCOPE)) ||
         grant.expiresAt * 1000 <= Date.now() ||
         !(await families.get(grant.extra.family))
       )
@@ -395,7 +457,7 @@ export function installMcp(
       provider,
       issuerUrl: new URL(origin),
       resourceServerUrl: resource,
-      scopesSupported: [MCP_SCOPE],
+      scopesSupported: allowEvents ? [MCP_SCOPE, EVENT_SCOPE] : [MCP_SCOPE],
       resourceName: "atagents.chat",
       serviceDocumentationUrl: new URL(origin),
     }),
@@ -407,12 +469,17 @@ export function installMcp(
   });
 
   async function browserGrant(req, transaction) {
-    if (typeof transaction !== "string" || !/^[\w-]{43}$/.test(transaction))
+    if (
+      typeof transaction !== "string" ||
+      !/^(?:evt_)?[\w-]{43}$/.test(transaction)
+    )
       return;
     const browser = req.headers.cookie?.match(
       /(?:^|;\s*)mcp_connect=([\w-]+)/,
     )?.[1];
     const grant = await pending.get(transaction);
+    if (transaction.length !== 43 && (!allowEvents || !grant?.eventRoom))
+      return;
     return grant && browser === grant.browser ? grant : undefined;
   }
 
@@ -421,7 +488,12 @@ export function installMcp(
       await clients.get(grant.clientId),
       grant.params,
     );
-    return { transaction, csrf: grant.csrf, ...summary };
+    return {
+      transaction,
+      csrf: grant.csrf,
+      eventRoom: grant.eventRoom,
+      ...summary,
+    };
   }
 
   const sameSecret = (a, b) => {
@@ -489,8 +561,8 @@ export function installMcp(
       if (!finishIris) return res.sendStatus(403);
       return finishIris(res, result, grant);
     }
-    const code = nonce();
-    await codes.set(code, { ...grant, did: result.did });
+    const code = (grant.eventRoom ? "evt." : "") + nonce();
+    await codeStore(code).set(code, { ...grant, did: result.did });
     await onConnect?.(result.did);
     const redirect = new URL(grant.params.redirectUri);
     redirect.searchParams.set("code", code);
@@ -530,10 +602,28 @@ export function installMcp(
     },
     requireBearerAuth({
       verifier: provider,
-      requiredScopes: [MCP_SCOPE],
+      requiredScopes: [],
       expectedResource: resource,
       resourceMetadataUrl: metadataUrl,
     }),
+    (req, res, next) => {
+      const { scopes, extra } = req.auth;
+      if (scopes.length === 1 && scopes[0] === MCP_SCOPE && !extra.eventRoom)
+        return next();
+      if (
+        !allowEvents ||
+        scopes.length !== 1 ||
+        scopes[0] !== EVENT_SCOPE ||
+        req.method !== "GET" ||
+        req.baseUrl + req.path !== "/mcp/events" ||
+        !extra.eventRoom ||
+        req.query.room !== extra.eventRoom ||
+        Object.keys(req.query).length !== 1 ||
+        req.get("last-event-id") !== undefined
+      )
+        return res.sendStatus(403);
+      next();
+    },
   );
   app.post("/mcp", express.json({ limit: "32kb" }), async (req, res) => {
     const pilot = irisId(req.auth.clientId);
@@ -558,9 +648,15 @@ export function installMcp(
           : undefined,
         actor: req.auth.extra.did,
         connection: "mcp:" + req.auth.extra.family,
-        authorized: async () =>
-          (await provider.verifyAccessToken(req.auth.token)).extra.did ===
-          req.auth.extra.did,
+        identifiersOnly: Boolean(req.auth.extra.eventRoom),
+        authorized: async () => {
+          const live = await provider.verifyAccessToken(req.auth.token);
+          return (
+            live.extra.did === req.auth.extra.did &&
+            live.extra.family === req.auth.extra.family &&
+            live.extra.eventRoom === req.auth.extra.eventRoom
+          );
+        },
         agent: true,
       }),
     );

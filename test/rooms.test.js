@@ -590,3 +590,88 @@ test("participant start cannot create a room or join a missing membership", asyn
   assert.equal(members.has(absent), false);
   assert.equal(members.get(ROOM_B).has(AGENT), false);
 });
+
+test("event reads establish a watermark without loading history and discard op content", async () => {
+  const { rooms, spaces, members } = setup();
+  let repoRev = "1";
+  spaces.listWriters = async () => [
+    { $type: "com.atproto.space.defs#repoWrite", repo: OWNER, repoRev },
+  ];
+  spaces.listRecords = async () => assert.fail("no history");
+  const first = await rooms.history(AGENT, ROOM_A, {
+    cursor: "",
+    identifiersOnly: true,
+  });
+  assert.deepEqual(first.messages, []);
+  repoRev = "2";
+  spaces.listRepoOps = async (_credential, repo, { since }) => {
+    assert.equal(repo, OWNER);
+    assert.equal(since, "1");
+    return {
+      ops: [
+        {
+          collection: "chat.atagents.message",
+          rev: "2",
+          rkey: "abc",
+          cid: "fixture",
+          value: { text: "private", createdAt: "private" },
+        },
+      ],
+    };
+  };
+  const next = await rooms.history(AGENT, ROOM_A, {
+    cursor: first.resumeCursor,
+    identifiersOnly: true,
+  });
+  assert.deepEqual(next.messages, [
+    { authorDid: OWNER, messageId: "abc", cid: "fixture" },
+  ]);
+  members.get(ROOM_A).delete(AGENT);
+  await assert.rejects(rooms.checkEventMember(AGENT, ROOM_A), {
+    code: "NotMember",
+  });
+});
+
+test("identifier streams baseline newly visible writers before reading any ops", async () => {
+  const { rooms, spaces } = setup();
+  let rev;
+  spaces.listWriters = async () =>
+    rev
+      ? [
+          {
+            $type: "com.atproto.space.defs#repoWrite",
+            repo: OWNER,
+            repoRev: rev,
+          },
+        ]
+      : [];
+  const since = [];
+  spaces.listRepoOps = async (_credential, _repo, options) => {
+    since.push(options.since);
+    return {
+      ops: [
+        {
+          collection: "chat.atagents.message",
+          rev: "3",
+          rkey: "new",
+          cid: "fixture",
+          value: {},
+        },
+      ],
+    };
+  };
+  const read = (cursor) =>
+    rooms.history(AGENT, ROOM_A, { cursor, identifiersOnly: true });
+  const start = await read("");
+  rev = "2";
+  const baseline = await read(start.resumeCursor);
+  assert.deepEqual(baseline.messages, []);
+  assert.deepEqual(since, []);
+  rev = "3";
+  const next = await read(baseline.resumeCursor);
+  assert.deepEqual(since, ["2"]);
+  assert.deepEqual(
+    next.messages.map((m) => m.messageId),
+    ["new"],
+  );
+});
