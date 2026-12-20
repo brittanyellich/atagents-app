@@ -45,7 +45,7 @@ An interrupted rotation may have spent its refresh token. After 60 seconds the n
 
 ## Private Chat client
 
-`chatApproval` in `src/owner-adapter.js` composes the challenge flow with two
+`chatApproval` in `src/owner-adapter.js` composes the challenge flow with three
 separate TLS 1.3 clients and the default durable ticket store. There is no
 public route. Each peer needs a fixed HTTPS origin, a trust anchor, an
 independently reviewed SHA-256 SPKI pin (unpadded base64url) and its own
@@ -54,19 +54,30 @@ allowlist the corresponding client identities. Do not reuse receipt keys.
 
 The trusted owner entry point must authenticate and rate-limit initiation.
 Pass a single-use owner ticket as the third argument to `begin`. Only the
-PDS-side bridge can resolve it to a full owner session. It must bind the
-ticket to the exact pickup and OAuth commitments and reject expiry or reuse.
+PDS consumes it. The bridge never receives a browser session. The PDS binds the
+ticket to the exact pickup and OAuth commitments and rejects expiry or reuse.
 Never forward a browser cookie, owner token or password through Chat.
 
 The bridge accepts fixed POST operations under `/v1/chat/`. The client
 expects JSON and status 200. Start returns the original challenge and terms.
-Prove returns the verified digest and a true verified flag. Redeem returns
+A separate host-only client sends proof to its own service at `/v1/chat/prove`
+and requires the verified digest and a true verified flag. After proof, Chat
+uses the encrypted participant session to POST directly to the pinned issuer
+at `/account/chat/participant/<digest>` with no query or redirect. The SDK
+signs the exact URL and method with the participant DPoP key. The JSON body
+contains only `connection`, the same per-approval ID used for the commitment
+and bound store. The PDS resolves the session internally. Never expose its
+identifier or signing material. Wait for 204 and successful pickup staging
+before showing the owner prompt. On early failure show “Try again” and
+require manual re-entry. Never resubmit a password automatically.
+
+The bridge receives only `{digest, verifier, oauth}` for redemption. Redeem returns
 the original grant metadata, opaque session, family and approval epoch.
 Authorize takes only the opaque session and action. It must return the live
 PDS decision with the stored family, digest, DID, OAuth commitment and
 expiry in milliseconds. Only the independent RP receives the attest request.
 No redirects or automatic retries are permitted.
 
-Before activation, wire the authenticated owner entry point, bridge and RP
+Before activation, wire the authenticated owner entry point, direct binding route, host proof, bridge and RP
 services and verify them together against the PDS. The private client alone
 does not provide these services or enable the pilot.

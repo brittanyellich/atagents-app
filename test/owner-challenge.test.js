@@ -156,6 +156,7 @@ function fixture() {
       return { challenge, terms };
     },
     verifyHost({ signature, digest }) {
+      state.verified = true;
       return (
         digest === state.digest &&
         verify(
@@ -186,6 +187,13 @@ function fixture() {
       connectionId,
       atproto: {
         participantCommitment: () => state.oauth,
+        bindParticipant: async (binding, digest) => {
+          assert.equal(state.verified, true);
+          assert.equal(digest, state.digest);
+          assert.deepEqual(binding, { id: connectionId, agent, issuer, oauth });
+          state.binds = (state.binds ?? 0) + 1;
+          return !state.failBind;
+        },
         restoreBound: async (binding) => {
           state.restores++;
           assert.deepEqual(binding, {
@@ -235,6 +243,7 @@ test("one proof and one pickup across instances, even concurrently", async () =>
     chat.prove(packet.id, signature),
     connect().prove(packet.id, signature),
   ]);
+  assert.equal(state.binds, 1);
   assert.equal(proves.filter((r) => r.status === "fulfilled").length, 1);
   await assert.rejects(chat.collect(packet.id, nonce()));
   state.approved = true;
@@ -464,4 +473,35 @@ test("a lost response after commit can retry only the same message under the sam
   });
   assert.equal(rows.size, 1);
   cap.close();
+});
+
+test("failed binding never unlocks pickup and a lost redeem response requires a new review", async () => {
+  for (const failBind of [true, false]) {
+    const { chat, host, state, pds, begin } = fixture();
+    state.failBind = failBind;
+    const packet = await begin();
+    const signature = host.prove(packet);
+    if (failBind)
+      await assert.rejects(chat.prove(packet.id, signature), /Try again/);
+    else await chat.prove(packet.id, signature);
+    assert.equal(state.binds, 1);
+    let calls = 0;
+    pds.redeem = (request) => {
+      calls++;
+      assert.deepEqual(Object.keys(request).sort(), [
+        "digest",
+        "oauth",
+        "verifier",
+      ]);
+      throw Error("synthetic sensitive transport detail");
+    };
+    await host.collect(async (id, verifier) => {
+      await assert.rejects(
+        chat.collect(id, verifier),
+        failBind ? /Chat approval unavailable/ : /Start a new review/,
+      );
+      await assert.rejects(chat.collect(id, verifier));
+    });
+    assert.equal(calls, failBind ? 0 : 1);
+  }
 });

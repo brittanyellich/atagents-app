@@ -324,3 +324,95 @@ test("bound SDK retries share one deadline and the next call gets a new one", as
   assert.equal(calls, 4);
   assert.equal(budgets.length, 3);
 });
+
+import { OAuthSession } from "@atproto/oauth-client-node";
+import { JoseKey } from "@atproto/jwk-jose";
+import { bindParticipant } from "../src/oauth.js";
+import { createPublicKey, verify } from "node:crypto";
+
+test("participant proof uses the exact sealed SDK key, POST and PDS path", async () => {
+  const { store, opts, row, agent } = await fixture();
+  const digest = nonce(),
+    target = opts.issuer + "/account/chat/participant/" + digest;
+  let calls = 0;
+  const restore = async (id, exact, did, wrap) => {
+    assert.equal(id, opts.id);
+    assert.equal(did, agent);
+    const { dpopJwk } = await exact.get(did);
+    const server = {
+      dpopKey: await JoseKey.fromJWK(dpopJwk),
+      serverMetadata: { dpop_signing_alg_values_supported: ["ES256"] },
+      runtime: {
+        sha256: (value) =>
+          createHash("sha256").update(value).digest("base64url"),
+      },
+      dpopNonces: new Map(),
+    };
+    return new OAuthSession(
+      server,
+      did,
+      { getSession: () => exact.get(did) },
+      wrap(async (request) => {
+        calls++;
+        assert.equal(request.url, target);
+        assert.equal(request.method, "POST");
+        assert.equal(request.redirect, "error");
+        assert.deepEqual(await request.json(), { connection: opts.id });
+        const [h, p, s] = request.headers.get("dpop").split(".");
+        const claims = JSON.parse(Buffer.from(p, "base64url"));
+        assert.equal(claims.htu, target);
+        assert.equal(claims.htm, "POST");
+        assert.equal(
+          claims.ath,
+          createHash("sha256")
+            .update(row.tokenSet.access_token)
+            .digest("base64url"),
+        );
+        assert.ok(
+          verify(
+            "sha256",
+            Buffer.from(h + "." + p),
+            {
+              key: createPublicKey({ key: row.dpopJwk, format: "jwk" }),
+              dsaEncoding: "ieee-p1363",
+            },
+            Buffer.from(s, "base64url"),
+          ),
+        );
+        return new Response(null, { status: 204 });
+      }),
+    );
+  };
+  for (const bad of [
+    undefined,
+    digest + "?q=x",
+    digest + "#x",
+    "//other.example",
+    nonce().slice(0, 42) + "!",
+  ])
+    await assert.rejects(bindParticipant(store, opts, bad, restore));
+  await assert.rejects(
+    bindParticipant(store, { ...opts, id: "iris:" + nonce() }, digest, restore),
+  );
+  assert.equal(calls, 0);
+  assert.equal(await bindParticipant(store, opts, digest, restore), true);
+  assert.equal(calls, 1);
+});
+
+test("binding rejects redirects, ambiguous status and replacement mid-request", async () => {
+  const { store, name, row, opts } = await fixture();
+  for (const status of [200, 301, 307, 401, 500])
+    await assert.rejects(
+      bindParticipant(store, opts, nonce(), async () => ({
+        fetchHandler: async () => new Response(null, { status }),
+      })),
+    );
+  await assert.rejects(
+    bindParticipant(store, opts, nonce(), async () => ({
+      fetchHandler: async () => {
+        await store.set(name, { ...row, dpopJwk: jwk() });
+        return new Response(null, { status: 204 });
+      },
+    })),
+  );
+});

@@ -167,6 +167,7 @@ export function ownerChallenge({
       connectionId.startsWith("iris:") &&
       valid(connectionId.slice(5)) &&
       typeof atproto?.participantCommitment === "function" &&
+      typeof atproto.bindParticipant === "function" &&
       typeof atproto.restoreBound === "function" &&
       typeof pds?.authorize === "function" &&
       spaces,
@@ -247,6 +248,20 @@ export function ownerChallenge({
       requireValid(
         (await pds.verifyHost({ digest, signature })) === true && now() < until,
       );
+      // The trusted Chat runtime proves possession directly to the PDS.
+      // Only completion of this step permits prompting the owner.
+      try {
+        requireValid(
+          (await atproto.bindParticipant(
+            Object.freeze({ ...connection, oauth: record.oauth }),
+            digest,
+          )) === true && now() < until,
+        );
+      } catch {
+        throw new Error(
+          "Participant binding unavailable. Try again with a new review.",
+        );
+      }
       // Carry only commitments across the owner sign-in. Bind pickup to the
       // original configuration even if the Worker is restarted or reconfigured.
       await tickets.set(key("pickup", id) + ":" + record.pickup, {
@@ -267,7 +282,12 @@ export function ownerChallenge({
       const { digest, until } = record;
       // No retry on an ambiguous response. The authenticated adapter must
       // resolve the matching owner transaction and validate its device seal.
-      const grant = await pds.redeem({ digest, verifier, oauth: record.oauth });
+      let grant;
+      try {
+        grant = await pds.redeem({ digest, verifier, oauth: record.oauth });
+      } catch {
+        throw Error("Pickup unconfirmed. Start a new review.");
+      }
       requireValid(
         now() < until &&
           grant?.digest === digest &&
