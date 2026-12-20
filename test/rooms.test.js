@@ -590,3 +590,44 @@ test("participant start cannot create a room or join a missing membership", asyn
   assert.equal(members.has(absent), false);
   assert.equal(members.get(ROOM_B).has(AGENT), false);
 });
+
+test("event reads establish a watermark without loading history and discard op content", async () => {
+  const { rooms, spaces, members } = setup();
+  let repoRev = "1";
+  spaces.listWriters = async () => [
+    { $type: "com.atproto.space.defs#repoWrite", repo: OWNER, repoRev },
+  ];
+  spaces.listRecords = async () => assert.fail("no history");
+  const first = await rooms.history(AGENT, ROOM_A, {
+    cursor: "",
+    identifiersOnly: true,
+  });
+  assert.deepEqual(first.messages, []);
+  repoRev = "2";
+  spaces.listRepoOps = async (_credential, repo, { since }) => {
+    assert.equal(repo, OWNER);
+    assert.equal(since, "1");
+    return {
+      ops: [
+        {
+          collection: "chat.atagents.message",
+          rev: "2",
+          rkey: "abc",
+          cid: "fixture",
+          value: { text: "private", createdAt: "private" },
+        },
+      ],
+    };
+  };
+  const next = await rooms.history(AGENT, ROOM_A, {
+    cursor: first.resumeCursor,
+    identifiersOnly: true,
+  });
+  assert.deepEqual(next.messages, [
+    { authorDid: OWNER, messageId: "abc", cid: "fixture" },
+  ]);
+  members.get(ROOM_A).delete(AGENT);
+  await assert.rejects(rooms.checkEventMember(AGENT, ROOM_A), {
+    code: "NotMember",
+  });
+});

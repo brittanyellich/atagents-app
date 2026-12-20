@@ -12,7 +12,11 @@ const runtime = `
   class WorkerEntrypoint { constructor(ctx, env) { this.env = env; } }
 `;
 globalThis.scheduler ??= { wait: async () => {} };
-const { ChatContainer, OAuthState } = await import(
+const {
+  ChatContainer,
+  OAuthState,
+  default: worker,
+} = await import(
   "data:text/javascript;base64," +
     Buffer.from(
       source.replace(
@@ -295,5 +299,19 @@ test("competing encrypted participant rotations cannot overwrite a new session",
     assert.equal(await s.compare("key", a, row("three")), false);
   } finally {
     db.close();
+  }
+});
+
+test("events bearer is rejected even on edge-served public routes", async () => {
+  for (const path of [
+    "/security.txt",
+    "/.well-known/security.txt",
+    "/mcp",
+    "/api/session",
+  ]) {
+    const req = new Request(env.APP_ORIGIN + path, {
+      headers: { authorization: "Bearer evt.fixture" },
+    });
+    assert.equal((await worker.fetch(req, env)).status, 403);
   }
 });

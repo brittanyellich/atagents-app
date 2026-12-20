@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { isValidDid } from "@atproto/syntax";
 import { parseRoom, RoomError } from "./rooms.js";
 
 // Push for open rooms. Nothing polls: a room's subscribers are read again
@@ -142,12 +143,16 @@ export function createEvents({
     try {
       do {
         sub.dirty = false;
+        if (sub.identifiersOnly && !(await sub.authorized().catch(() => false)))
+          return stop(sub, "paused", {});
         let page;
         try {
           page = await (sub.pilotRooms ?? rooms).history(sub.actor, sub.room, {
             cursor: sub.cursor ?? "",
+            ...(sub.identifiersOnly && { identifiersOnly: true }),
           });
         } catch (error) {
+          if (sub.identifiersOnly) return stop(sub, "paused", {});
           return failure(sub, error);
         }
         if (sub.closed) return;
@@ -161,6 +166,40 @@ export function createEvents({
         renewLater(sub.room);
         const fresh = !sub.cursor;
         sub.cursor = page.resumeCursor;
+        if (sub.identifiersOnly) {
+          // No history on open. Only an in-memory watermark, never a client cursor.
+          if (!sub.cursor || page.room !== sub.room)
+            return stop(sub, "paused", {});
+          if (fresh) {
+            emit(sub, "ready", { room: sub.room });
+            continue;
+          }
+          for (const {
+            authorDid: sender,
+            messageId: rkey,
+            cid,
+          } of page.messages) {
+            if (sub.closed) return;
+            if (
+              sender === sub.actor ||
+              typeof sender !== "string" ||
+              !isValidDid(sender) ||
+              typeof rkey !== "string" ||
+              !/^[a-z0-9]{1,64}$/.test(rkey) ||
+              typeof cid !== "string" ||
+              !/^bafy[a-z2-7]{55}$/.test(cid)
+            )
+              continue;
+            try {
+              await rooms.checkEventMember(sub.actor, sub.room);
+              if (!(await sub.authorized())) return stop(sub, "paused", {});
+            } catch {
+              return stop(sub, "paused", {});
+            }
+            emit(sub, "new-message", { room: sub.room, sender, rkey, cid });
+          }
+          continue;
+        }
         if (fresh) {
           sub.readied = true;
           emit(
@@ -259,7 +298,7 @@ export function createEvents({
         // Pending invitations are the owner's business only.
         if (change === "invited" && !owner) continue;
         // Held until the subscriber's next fresh read succeeds.
-        if (sub.hints) continue;
+        if (sub.hints || sub.identifiersOnly) continue;
         sub.members.push({
           room,
           change,
@@ -282,6 +321,7 @@ export function createEvents({
       pilotRooms,
       authorized,
       hints,
+      identifiersOnly,
       send,
       close,
       onSubscribed,
@@ -303,6 +343,7 @@ export function createEvents({
         pilotRooms,
         authorized,
         hints: Boolean(agent && hints),
+        identifiersOnly,
         members: [],
         send,
         close,
@@ -311,7 +352,7 @@ export function createEvents({
       if (!subscribers.has(room)) subscribers.set(room, new Set());
       subscribers.get(room).add(sub);
       onSubscribed?.(() => remove(sub));
-      if (agent && !sub.hints && !sub.all)
+      if (agent && !sub.hints && !sub.all && !identifiersOnly)
         sub.handle = (
           await resolveHandle(actor).catch(() => undefined)
         )?.toLowerCase();
@@ -336,7 +377,7 @@ export async function streamEvents(
   events,
   req,
   res,
-  { actor, agent, connection, authorized, pilotRooms },
+  { actor, agent, connection, authorized, pilotRooms, identifiersOnly },
 ) {
   const query = req.query ?? {};
   res.writeHead(200, {
@@ -368,7 +409,7 @@ export async function streamEvents(
         );
   let checking = false;
   const keepalive = setInterval(async () => {
-    if (pilotRooms) {
+    if (pilotRooms || identifiersOnly) {
       if (checking) return;
       checking = true;
       const ok = await authorized().catch(() => false);
@@ -406,6 +447,7 @@ export async function streamEvents(
       pilotRooms,
       authorized,
       hints: flag(query.hints),
+      identifiersOnly,
       send,
       close,
       // A client gone during setup is removed at once, not after it.
@@ -416,6 +458,7 @@ export async function streamEvents(
     });
     if (done) unsubscribe();
   } catch (error) {
+    if (identifiersOnly) return close();
     send("paused", {
       code: error instanceof RoomError ? error.code : "Unavailable",
       message: error instanceof RoomError ? error.message : undefined,

@@ -17,7 +17,7 @@ export class OAuthState extends DurableObject {
   async fetch(request) {
     const key = new URL(request.url).pathname;
     if (
-      !/^\/(clients|pending|codes|access|refresh|pds-state|pds-sessions|browser-sessions|browser-pending|rooms-known|families|invites|invite-inbox|agents-of|connections|space-cooldowns)\/[a-f0-9]{64}$/.test(
+      !/^\/(clients|pending|codes|event-codes|access|refresh|pds-state|pds-sessions|browser-sessions|browser-pending|rooms-known|families|invites|invite-inbox|agents-of|connections|space-cooldowns)\/[a-f0-9]{64}$/.test(
         key,
       )
     ) {
@@ -302,6 +302,9 @@ export class ChatContainer extends DurableObject {
         env: {
           ATAGENTS_CLOUDFLARE: "1",
           APP_ORIGIN: this.env.APP_ORIGIN,
+          ...(this.env.CHAT_EVENT_GRANTS === "1"
+            ? { CHAT_EVENT_GRANTS: "1" }
+            : {}),
           ...(this.env.IRIS_HOST_KEY && this.env.IRIS_DID
             ? {
                 IRIS_HOST_KEY: this.env.IRIS_HOST_KEY,
@@ -334,6 +337,12 @@ export class ChatContainer extends DurableObject {
 export default {
   fetch(request, env) {
     const url = new URL(request.url);
+    // Cover edge-served routes as well as the container's bearer guard.
+    if (
+      /^Bearer\s+evt\./i.test(request.headers.get("authorization") ?? "") &&
+      (request.method !== "GET" || url.pathname !== "/mcp/events")
+    )
+      return new Response(null, { status: 403 });
     if (url.origin !== env.APP_ORIGIN) {
       return new Response("Use the canonical atagents.chat URL.", {
         status: 421,

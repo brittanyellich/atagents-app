@@ -407,3 +407,65 @@ test("logout closes just that idle connection without another history read", asy
   assert.equal(events.size(), 1);
   assert.equal(calls.length, before);
 });
+
+for (const failure of ["token", "membership", "lookup"]) {
+  test(
+    "identifier stream rechecks each hint and stops on " + failure + " loss",
+    async () => {
+      const hints = [];
+      let live = true,
+        checks = 0;
+      const { promise, resolve } = Promise.withResolvers();
+      const events = createEvents({
+        coalesceMs: 1,
+        rooms: {
+          async history(actor, room) {
+            return {
+              room,
+              resumeCursor: "private",
+              messages: ["one", "two"].map((messageId) => ({
+                authorDid: BOB,
+                cid: "bafy" + "a".repeat(55),
+                messageId,
+                text: "private",
+              })),
+            };
+          },
+          async checkEventMember() {
+            checks++;
+            if (checks === 2 && failure === "membership")
+              throw new RoomError("NotMember", "private");
+          },
+        },
+      });
+      const remove = await events.subscribe({
+        actor: AGENT,
+        room: ROOM,
+        agent: true,
+        identifiersOnly: true,
+        async authorized() {
+          if (!live && failure === "lookup") throw Error("private");
+          return live || failure === "membership";
+        },
+        send(event, data, id) {
+          assert.equal(id, undefined);
+          assert.ok(!JSON.stringify(data).includes("private"));
+          if (event === "new-message") {
+            hints.push(data.rkey);
+            live = false;
+          }
+        },
+        close: resolve,
+      });
+      events.changed(ROOM, { change: "message" });
+      try {
+        await Promise.race([promise, tick(500)]);
+        assert.deepEqual(hints, ["one"]);
+        assert.equal(events.size(), 0);
+        assert.equal(checks, 2);
+      } finally {
+        remove();
+      }
+    },
+  );
+}
