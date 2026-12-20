@@ -41,3 +41,27 @@ Run `node --test test/paseo-wake.test.js`. The test feeds synthetic SSE bytes in
 3. For a fresh test account, sign in to that account's PDS settings, open **Connected apps**, match the newly created Chat participant session by client, grant time and scopes against the pre-trial baseline, and revoke only that session. Reload and verify it is gone, then sign out of the test profile. If ambiguous, stop for owner review. Leave existing participant sessions untouched. Record cleanup separately from event-token revocation.
 
 Deployment, enabling the flag, grant consent and the trial each require separate owner approval.
+
+## Notify-only executable (manual, separate from wake)
+
+`scripts/notify-only.mjs` requires an explicit `--notify-only` and an interactive
+terminal. It has no runtime client, no dispatch and no credential fallback.
+It registers a public client named **Chat notify-only trial** with only the
+authorization-code flow, PKCE S256, no client secret, and one exact callback
+at `http://127.0.0.1:<ephemeral port>/cb`. The operator verifies the account
+and full room on consent. The token response does not attest the account DID.
+Use an isolated browser profile on the same machine and an unrecorded terminal.
+Never paste the URL into an agent or a chat.
+
+One exclusive local database claim precedes registration. Owner-reviewed
+pins supply the exact room, sender and recipient account. Directory mode is
+0700, files 0600. A same-user process can delete the claim, but a subsequent
+attempt still requires new consent. No restart or automatic retry is allowed.
+On ready, coordinate one message privately. The displayed marker is for the
+human only. A matching identifier hint cannot attest message content.
+
+The event bearer has one grant family and no refresh. After the first matching
+hint, timeout or cancellation, revoke that exact bearer. Only a previously
+ready stream followed by HTTP 401 on the same request before expiry while the
+flag remains enabled counts as denial evidence. On a crash, lost response or
+inconclusive result follow the disarm checklist above. Keep evidence private.

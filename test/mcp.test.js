@@ -736,3 +736,112 @@ test("events-only SSE starts at the current watermark and sends identifiers only
   assert.equal(events.size(), 0);
   assert.equal((await go(path, { headers })).status, 401);
 });
+
+test("notify-only public client completes local OAuth and proves real same-token denial", async (t) => {
+  const { trial } = await import("../scripts/notify-only.mjs");
+  const origin = "https://atagents.chat",
+    room =
+      "at:space/did:plc:" + "a".repeat(24) + "/chat.atagents.roomSpace/demo";
+  const sender = "did:plc:" + "a".repeat(24),
+    account = "did:plc:" + "b".repeat(24);
+  const atproto = fakeAtproto();
+  const events = {
+    async subscribe(sub) {
+      assert.equal(sub.identifiersOnly, true);
+      sub.send("ready", { room });
+      sub.send("new-message", {
+        room,
+        sender,
+        rkey: "msg",
+        cid: "bafy" + "a".repeat(55),
+      });
+      return () => {};
+    },
+    disconnect() {},
+  };
+  const server = createApp({
+    origin,
+    atproto,
+    rooms: fakeRooms([]),
+    events,
+    eventGrants: true,
+  })
+    .set("trust proxy", false)
+    .listen(0, "127.0.0.1");
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await new Promise((resolve) => server.once("listening", resolve));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const http = fetch;
+  const local = (path, opts = {}) =>
+    http(base + path, { redirect: "manual", ...opts });
+  const statuses = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    const u = new URL(url);
+    assert.equal(u.origin, origin);
+    const r = await local(u.pathname + u.search, opts);
+    statuses.push([u.pathname, r.status]);
+    return r;
+  });
+  async function browser(url) {
+    const auth = await local(new URL(url).pathname + new URL(url).search);
+    const cookie = auth.headers.getSetCookie()[0].split(";")[0];
+    const transaction = new URL(
+      auth.headers.get("location"),
+      base,
+    ).searchParams.get("transaction");
+    const html = await (
+      await local("/oauth/connect?transaction=" + transaction, {
+        headers: { cookie },
+      })
+    ).text();
+    assert(html.includes(room));
+    const csrf = html.match(/name="csrf" value="([\w-]+)"/)[1];
+    const form = await local("/oauth/connect", {
+      method: "POST",
+      headers: { cookie, origin },
+      body: new URLSearchParams({ transaction, csrf, actor: "agent.test" }),
+    });
+    const back = await local(
+      "/oauth/callback?code=" +
+        new URL(form.headers.get("location")).searchParams.get("code"),
+      { headers: { cookie } },
+    );
+    const dest = new URL(back.headers.get("location"));
+    assert.equal(dest.hostname, "127.0.0.1");
+    assert.equal((await http(dest, { redirect: "error" })).status, 200);
+  }
+  const stop = new AbortController();
+  let task,
+    err,
+    hints = 0,
+    denials = 0;
+  try {
+    await trial(
+      { room, sender, account },
+      { hint: () => hints++, denied: () => denials++ },
+      AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]),
+      (line) => {
+        if (line.startsWith("https:"))
+          task = browser(line).catch((e) => {
+            err = e;
+            stop.abort();
+          });
+      },
+    );
+  } finally {
+    await task;
+    if (err) throw err;
+  }
+  assert.deepEqual(statuses, [
+    ["/register", 201],
+    ["/token", 200],
+    ["/mcp/events", 200],
+    ["/revoke", 200],
+    ["/mcp/events", 401],
+  ]);
+  assert.equal(hints, 1);
+  assert.equal(denials, 1);
+});
