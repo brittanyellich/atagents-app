@@ -367,10 +367,12 @@ async function main(progress) {
   const pins = JSON.parse(readFileSync(path, "utf8"));
   pinsOk(pins);
   const stop = new AbortController();
-  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"])
-    process.on(sig, () => stop.abort());
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const cancel = () => stop.abort();
+  progress.stage = "RESERVATION";
   const ledger = reserve(dir);
   try {
+    for (const sig of signals) process.on(sig, cancel);
     console.log(
       "Check the signing account and room before approving.",
       pins.account,
@@ -384,6 +386,7 @@ async function main(progress) {
       progress,
     );
   } finally {
+    for (const sig of signals) process.off(sig, cancel);
     ledger.close();
   }
 }
