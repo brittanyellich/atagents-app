@@ -94,8 +94,7 @@ export function boundStore(store, { id, agent, issuer, oauth }) {
     const { claim, claimedAt } = current.value;
     if (
       typeof claim === "string" &&
-      (claimedAt === undefined ||
-        (Number.isSafeInteger(claimedAt) && Date.now() - claimedAt > 60000))
+      (!Number.isSafeInteger(claimedAt) || Date.now() - claimedAt > 60000)
     ) {
       // Never restore possibly spent credentials. CAS protects a later login.
       await current.replace(undefined);
