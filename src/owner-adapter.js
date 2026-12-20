@@ -257,3 +257,24 @@ export function chatApproval({
     changed,
   });
 }
+
+// Host process only. Do not expose arbitrary POST or caller-selected URLs.
+export function enrollmentPeer(settings) {
+  const peer = channel(settings);
+  return Object.freeze({
+    async challenge() {
+      const { challenge } = await peer.post(
+        "/v1/chat/enrollment/challenge",
+        {},
+      );
+      requireAdapter(typeof challenge === "string");
+      return challenge;
+    },
+    async prove(signature) {
+      const result = await peer.post("/v1/chat/enrollment/prove", {
+        signature,
+      });
+      requireAdapter(result.verified === true);
+    },
+  });
+}
