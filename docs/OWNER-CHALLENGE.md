@@ -86,7 +86,7 @@ does not provide these services or enable the pilot.
 
 Only the trusted host may call `hostEnrollment`, once per explicit owner intent.
 Use the reviewed local owner, agent, issuer, public key and receipt pins.
-Read the exact challenge bytes from the authenticated host-only PDS connection
+The pinned host-only mTLS service maps the two fixed `/v1/chat/enrollment/` operations to the corresponding private routes. Return the untouched challenge string in `{challenge}` and acknowledge proof with `{verified:true}` only on PDS success. Read the exact challenge bytes from the authenticated host-only PDS connection
 at `/private/chat/enrollment/challenge`. Submit only the resulting signature to
 `/private/chat/enrollment/prove` over that channel. The PDS alone receives
 the final agent password. This helper neither opens a socket nor grants access.

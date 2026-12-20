@@ -40,16 +40,21 @@ export function hostApproval(pins, privateKey, oauth) {
 
 // Instantiate once per explicit local enrollment intent. Never give this
 // signer to the bridge or use the enrollment proof as a Chat grant.
-export function hostEnrollment(pins, privateKey) {
+import { enrollmentPeer } from "../src/owner-adapter.js";
+export function hostEnrollment(pins, privateKey, host) {
   const config = Object.freeze({ ...pins });
   if (!config.publicKey?.equals(createPublicKey(privateKey)))
     throw Error("Chat approval unavailable");
   let used = false;
-  return (challenge) => {
+  const peer = enrollmentPeer(host);
+  return async () => {
     if (used) throw Error("Chat approval unavailable");
+    used = true;
+    const challenge = await peer.challenge();
     verifyReceiptPin(config);
     checkEnrollment(config, challenge);
-    used = true;
-    return sign(null, Buffer.from(challenge), privateKey).toString("base64url");
+    await peer.prove(
+      sign(null, Buffer.from(challenge), privateKey).toString("base64url"),
+    );
   };
 }

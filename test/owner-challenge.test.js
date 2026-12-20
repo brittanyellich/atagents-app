@@ -11,9 +11,13 @@ import {
   verify,
   sign,
 } from "node:crypto";
-import { hostApproval, hostEnrollment } from "../scripts/owner-challenge.mjs";
+import { hostApproval } from "../scripts/owner-challenge.mjs";
 import fixtureBytes from "./fixtures/chat-approval-v1.json" with { type: "json" };
-import { checkChallenge, ownerChallenge } from "../src/owner-challenge.js";
+import {
+  checkChallenge,
+  ownerChallenge,
+  checkEnrollment,
+} from "../src/owner-challenge.js";
 import { expiringStore, nonce } from "../src/store.js";
 
 const sha = (x) => createHash("sha256").update(x).digest();
@@ -509,8 +513,8 @@ test("failed binding never unlocks pickup and a lost redeem response requires a 
   }
 });
 
-test("host signs one canonical enrollment for the local pair, never a Chat approval", () => {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+test("host validates canonical enrollment for the local pair, never a Chat approval", () => {
+  const { publicKey } = generateKeyPairSync("ed25519");
   const receiptCertificate = senderCert();
   const receiptPin = sha(
     new X509Certificate(receiptCertificate).publicKey.export({
@@ -543,10 +547,7 @@ test("host signs one canonical enrollment for the local pair, never a Chat appro
     expires: created + 300,
   };
   const raw = JSON.stringify(packet);
-  assert.throws(() =>
-    hostEnrollment(pins, generateKeyPairSync("ed25519").privateKey),
-  );
-  const prove = hostEnrollment(pins, privateKey);
+  const prove = (challenge) => checkEnrollment(pins, challenge);
   for (const patch of [
     { purpose: "ChatParticipant" },
     { owner: agent },
@@ -561,12 +562,5 @@ test("host signs one canonical enrollment for the local pair, never a Chat appro
   ])
     assert.throws(() => prove(JSON.stringify({ ...packet, ...patch })));
   assert.throws(() => prove(raw + " "));
-  assert.throws(() =>
-    hostEnrollment({ ...pins, receiptPin: nonce() }, privateKey)(raw),
-  );
-  const sig = prove(raw);
-  assert.ok(
-    verify(null, Buffer.from(raw), publicKey, Buffer.from(sig, "base64url")),
-  );
-  assert.throws(() => prove(raw));
+  prove(raw);
 });

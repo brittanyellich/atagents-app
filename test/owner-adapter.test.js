@@ -182,3 +182,62 @@ test("separate pinned mTLS peers, one request per authorization, no fallback", a
     ),
   );
 });
+
+import { generateKeyPairSync, verify } from "node:crypto";
+import { hostEnrollment } from "../scripts/owner-challenge.mjs";
+test("host signs only bytes from its pinned peer and returns no proof to the caller", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/enroll-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const h = await endpoint(t, dir, "host");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const hash = (key) =>
+    createHash("sha256")
+      .update(key.export({ type: "spki", format: "der" }))
+      .digest();
+  const receiptCertificate = pair(dir, "receipt").cert;
+  const owner = "did:plc:" + "a".repeat(24),
+    agent = "did:plc:" + "b".repeat(24),
+    issuer = "https://pds.example";
+  const pins = {
+    owner,
+    agent,
+    issuer,
+    publicKey,
+    receiptCertificate,
+    receiptPin: hash(
+      new X509Certificate(receiptCertificate).publicKey,
+    ).toString("base64url"),
+  };
+  const created = Math.floor(Date.now() / 1000);
+  const challenge = JSON.stringify({
+    domain: "agent-host-proof/v1",
+    issuer,
+    owner,
+    agent,
+    pin: [...hash(publicKey)],
+    purpose: "LegacyEnrollment",
+    nonce: [...hash(publicKey)],
+    commitment: [...hash(publicKey)],
+    created,
+    expires: created + 300,
+  });
+  h.state.result = { challenge, verified: true };
+  const run = hostEnrollment(pins, privateKey, h.config);
+  await assert.rejects(
+    hostEnrollment(pins, privateKey, { ...h.config, pin: nonce() })(),
+  );
+  assert.equal(h.calls.length, 0);
+  assert.equal(await run("ignored"), undefined);
+  await assert.rejects(run());
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(h.calls[0], ["/v1/chat/enrollment/challenge", {}]);
+  assert.equal(h.calls[1][0], "/v1/chat/enrollment/prove");
+  assert.ok(
+    verify(
+      null,
+      Buffer.from(challenge),
+      publicKey,
+      Buffer.from(h.calls[1][1].signature, "base64url"),
+    ),
+  );
+});
