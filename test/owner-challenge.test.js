@@ -11,7 +11,7 @@ import {
   verify,
   sign,
 } from "node:crypto";
-import { hostApproval } from "../scripts/owner-challenge.mjs";
+import { hostApproval, hostEnrollment } from "../scripts/owner-challenge.mjs";
 import fixtureBytes from "./fixtures/chat-approval-v1.json" with { type: "json" };
 import { checkChallenge, ownerChallenge } from "../src/owner-challenge.js";
 import { expiringStore, nonce } from "../src/store.js";
@@ -484,7 +484,7 @@ test("failed binding never unlocks pickup and a lost redeem response requires a 
     if (failBind)
       await assert.rejects(
         chat.prove(packet.id, signature),
-        /Wait about a minute.*Try again/,
+        /Wait up to 5 minutes.*Try again/,
       );
     else await chat.prove(packet.id, signature);
     assert.equal(state.binds, 1);
@@ -507,4 +507,66 @@ test("failed binding never unlocks pickup and a lost redeem response requires a 
     });
     assert.equal(calls, failBind ? 0 : 1);
   }
+});
+
+test("host signs one canonical enrollment for the local pair, never a Chat approval", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const receiptCertificate = senderCert();
+  const receiptPin = sha(
+    new X509Certificate(receiptCertificate).publicKey.export({
+      type: "spki",
+      format: "der",
+    }),
+  ).toString("base64url");
+  const issuer = "https://pds.example",
+    owner = "did:plc:" + "a".repeat(24),
+    agent = "did:plc:" + "b".repeat(24);
+  const pins = {
+    publicKey,
+    issuer,
+    owner,
+    agent,
+    receiptCertificate,
+    receiptPin,
+  };
+  const created = Math.floor(Date.now() / 1000) - 1;
+  const packet = {
+    domain: "agent-host-proof/v1",
+    issuer,
+    owner,
+    agent,
+    pin: [...sha(publicKey.export({ type: "spki", format: "der" }))],
+    purpose: "LegacyEnrollment",
+    nonce: bytes(nonce()),
+    commitment: bytes(nonce()),
+    created,
+    expires: created + 300,
+  };
+  const raw = JSON.stringify(packet);
+  assert.throws(() =>
+    hostEnrollment(pins, generateKeyPairSync("ed25519").privateKey),
+  );
+  const prove = hostEnrollment(pins, privateKey);
+  for (const patch of [
+    { purpose: "ChatParticipant" },
+    { owner: agent },
+    { agent: owner },
+    { issuer: "https://other.example" },
+    { pin: bytes(nonce()) },
+    { commitment: [] },
+    { nonce: Array(32).fill(0) },
+    { created: created - 400, expires: created - 100 },
+    { created: created + 60, expires: created + 360 },
+    { extra: true },
+  ])
+    assert.throws(() => prove(JSON.stringify({ ...packet, ...patch })));
+  assert.throws(() => prove(raw + " "));
+  assert.throws(() =>
+    hostEnrollment({ ...pins, receiptPin: nonce() }, privateKey)(raw),
+  );
+  const sig = prove(raw);
+  assert.ok(
+    verify(null, Buffer.from(raw), publicKey, Buffer.from(sig, "base64url")),
+  );
+  assert.throws(() => prove(raw));
 });

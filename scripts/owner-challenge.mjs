@@ -1,7 +1,11 @@
 // Private host only. Pass pins and the OAuth commitment from local intent,
 // never from a callback. Do not put the verifier in a browser or chat link.
 import { createHash, createPublicKey, randomBytes, sign } from "node:crypto";
-import { checkChallenge, verifyReceiptPin } from "../src/owner-challenge.js";
+import {
+  checkChallenge,
+  checkEnrollment,
+  verifyReceiptPin,
+} from "../src/owner-challenge.js";
 
 export function hostApproval(pins, privateKey, oauth) {
   const config = Object.freeze({
@@ -31,5 +35,21 @@ export function hostApproval(pins, privateKey, oauth) {
       secret.fill(0);
       return redeem(id, verifier);
     },
+  };
+}
+
+// Instantiate once per explicit local enrollment intent. Never give this
+// signer to the bridge or use the enrollment proof as a Chat grant.
+export function hostEnrollment(pins, privateKey) {
+  const config = Object.freeze({ ...pins });
+  if (!config.publicKey?.equals(createPublicKey(privateKey)))
+    throw Error("Chat approval unavailable");
+  let used = false;
+  return (challenge) => {
+    if (used) throw Error("Chat approval unavailable");
+    verifyReceiptPin(config);
+    checkEnrollment(config, challenge);
+    used = true;
+    return sign(null, Buffer.from(challenge), privateKey).toString("base64url");
   };
 }

@@ -259,7 +259,7 @@ export function ownerChallenge({
         );
       } catch {
         throw new Error(
-          "Participant binding unavailable. Wait about a minute. Try again with a new review.",
+          "Participant binding unavailable. Wait up to 5 minutes. Try again with a new review.",
         );
       }
       // Carry only commitments across the owner sign-in. Bind pickup to the
@@ -327,4 +327,40 @@ export function ownerChallenge({
       });
     },
   };
+}
+
+// A legacy challenge commits to a PDS-private request ID. Only accept the
+// original bytes from the independently authenticated host socket.
+export function checkEnrollment(pins, challenge) {
+  const { issuer, owner, agent, publicKey } = pins;
+  const h = parse(
+    challenge,
+    "domain issuer owner agent pin purpose nonce commitment created expires",
+  );
+  const time = now();
+  requireValid(
+    typeof issuer === "string" &&
+      URL.canParse(issuer) &&
+      new URL(issuer).origin === issuer &&
+      issuer.startsWith("https://") &&
+      owner !== agent &&
+      [owner, agent].every(
+        (d) => typeof d === "string" && /^did:plc:[a-z2-7]{24}$/.test(d),
+      ) &&
+      publicKey?.type === "public" &&
+      publicKey.asymmetricKeyType === "ed25519" &&
+      h.domain === "agent-host-proof/v1" &&
+      h.purpose === "LegacyEnrollment" &&
+      h.issuer === issuer &&
+      h.owner === owner &&
+      h.agent === agent &&
+      equal(h.pin, [
+        ...sha(publicKey.export({ type: "spki", format: "der" })),
+      ]) &&
+      [h.nonce, h.commitment].every((x) => octets(x) && x.some(Boolean)) &&
+      Number.isSafeInteger(h.created) &&
+      h.created <= time &&
+      h.expires === h.created + 300 &&
+      time < h.expires,
+  );
 }
