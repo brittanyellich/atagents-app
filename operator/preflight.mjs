@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, readSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const unsafe =
@@ -169,7 +176,27 @@ export function inspect(
   if (hits.size) console.error("Host tooling detected:", [...hits].join(", "));
   evaluate(policy, [...hits], pilot || collector, ack);
 }
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node can put stdin into nonblocking mode when checking isTTY. Open a
+// separate blocking descriptor so a delayed reply is not treated as EOF.
+export function readAcknowledgement() {
+  const fd = openSync("/dev/tty", "r");
+  try {
+    console.error(
+      "Only on an approved workstation, type ACKNOWLEDGE MAIN MAC to continue.",
+    );
+    const buf = Buffer.alloc(64);
+    const n = readSync(fd, buf);
+    if (!n || buf[n - 1] !== 10) fail();
+    return buf.toString("utf8", 0, n - 1);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   try {
     const [mode, owner] = process.argv.slice(2);
     if (
@@ -185,13 +212,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       owner,
       mode === "pilot",
       undefined,
-      () => {
-        console.error(
-          "Only on an approved workstation, type ACKNOWLEDGE MAIN MAC to continue.",
-        );
-        const buf = Buffer.alloc(64);
-        return buf.toString("utf8", 0, readSync(0, buf)).trimEnd();
-      },
+      readAcknowledgement,
       mode === "collector",
     );
   } catch {

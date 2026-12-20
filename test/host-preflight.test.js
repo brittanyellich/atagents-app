@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inspect, evaluate, detect } from "../operator/preflight.mjs";
@@ -107,3 +108,64 @@ test("include files, effective policy, labels, Homebrew and lookup errors", () =
   ])
     assert.throws(() => inspect("alex", false, { ...io, ...change }));
 });
+
+test("preflight is importable from node -e without a script path", () => {
+  execFileSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    'import { inspect } from "./operator/preflight.mjs"; if (typeof inspect !== "function") process.exit(1)',
+  ]);
+});
+
+test(
+  "pilot ACK waits on a terminal with nonblocking stdin and fails closed",
+  {
+    skip: process.platform === "win32",
+  },
+  () => {
+    const probe = `
+    import { evaluate, readAcknowledgement } from "./operator/preflight.mjs";
+    if (!process.stdin.isTTY) process.exit(2);
+    try {
+      evaluate(["safe"], ["tool"], true, readAcknowledgement);
+    } catch { process.exit(1); }
+  `;
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        String.raw`
+import os, pty, select, sys, time
+for reply, expected in [(b"ACKNOWLEDGE MAIN MAC\n", 0), (b"no\n", 1),
+                        (b"ACKNOWLEDGE MAIN MAC" + b" " * 64 + b"\n", 1)]:
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.set_blocking(0, False)
+        os.execl(sys.argv[1], sys.argv[1], "--input-type=module", "-e", sys.argv[2])
+    try:
+        data = b""
+        while b"to continue." not in data:
+            if not select.select([fd], [], [], 3)[0]:
+                raise RuntimeError("no ACK prompt")
+            chunk = os.read(fd, 1024)
+            if not chunk:
+                raise RuntimeError("closed before prompt")
+            data += chunk
+        time.sleep(0.1)
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            raise RuntimeError("did not wait for input")
+        os.write(fd, reply)
+        # Drain terminal echo so the child can close the slave on macOS.
+        os.read(fd, 1024)
+        if os.waitpid(pid, 0)[1] != expected << 8:
+            raise RuntimeError("unexpected ACK result")
+    finally:
+        os.close(fd)
+`,
+        process.execPath,
+        probe,
+      ],
+      { timeout: 15000 },
+    );
+  },
+);
