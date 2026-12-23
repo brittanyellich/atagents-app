@@ -3,8 +3,9 @@
 atagents.chat runs as a Cloudflare Worker that fronts one Container (the
 Node app) and an `OAuthState` Durable Object (OAuth and session state).
 Deploys are manual: **Actions › Deploy › Run workflow**. The workflow runs
-the tests, checks credentials and the signing key, deploys, and then checks
-`/health`, the OAuth client metadata, the public JWKS and MCP discovery.
+the tests, checks credentials and the signing key, deploys, confirms that the
+new container is running, and then checks `/health`, the OAuth client
+metadata, the public JWKS and MCP discovery.
 
 | Environment | Worker                  | Origin                                                     |
 | ----------- | ----------------------- | ---------------------------------------------------------- |
@@ -55,6 +56,30 @@ workflow targets production only; the staging config is kept but unused.
 Actions › Deploy › Run workflow › `production`. The deploy job stops before
 deploying if the token, account ID or signing key is missing.
 
+**Run the Deploy workflow after changing any secret or setting too,**
+including the signing key. The change alone can take 5 minutes or more to
+reach people, and nothing confirms that it did.
+
+### Replacing the container
+
+Cloudflare doesn't stop a running container when a new version is deployed. The
+Worker does, on the first request the new version handles:
+
+1. Each container is labelled with the Worker version that started it. Every
+   deploy, secret and setting makes a new version.
+2. If the labels differ, the old container gets SIGTERM. It ends event streams,
+   which reconnect, and finishes open requests. After 20 seconds it is
+   stopped regardless.
+3. The new container starts. Requests wait for it.
+
+A busy Worker can keep running old code for 30 seconds after a deploy
+(`code_update_strategy` in `wrangler.jsonc`).
+
+`/health` answers with `X-Atagents-Version`, set by the container itself. The
+deploy job asks for up to 5 minutes until it matches. If the job fails there,
+the new Worker is live but the container isn't confirmed: look for
+`container_` events in the Worker's logs.
+
 ### State hardening (gateway header, sealed sessions)
 
 No new secret is needed: both keys are derived from `ATPROTO_SIGNING_JWK`.
@@ -62,9 +87,10 @@ No new secret is needed: both keys are derived from `ATPROTO_SIGNING_JWK`.
 - **State gateway header.** The container sends `x-atagents-state`, a hash of
   the signing key. `StateGateway` refuses requests without it (403), and
   refuses everything if the signing key is missing (503). The Worker and the
-  container image ship in the same deploy. A container still running the old
-  image gets 403s until it's replaced, which a deploy normally does.
-  Requests fail during that window; nothing falls back to unauthenticated.
+  container image ship in the same deploy. After the signing key changes, a
+  container still running with the old one gets 403s until it's replaced (see
+  above). Requests fail during that window; nothing falls back to
+  unauthenticated.
 - **Sealed upstream sessions.** `pds-sessions` values are written as
   AES-256-GCM (`aes-256-gcm/v1`), bound to their store key. Plaintext values
   written before this release are still read so nobody is signed out. They
@@ -87,6 +113,11 @@ previous version. Durable Object data (sessions, MCP connections, invitations)
 is kept across deploys and rollbacks. Room data lives in users' Spaces, not
 here.
 Rollback does not detach the custom domain.
+
+A rollback isn't confirmed by the workflow, and can take 5 minutes to reach a
+busy Worker. Check that `/health` gives the version you rolled back to. A version from before containers were labelled
+never replaces a running one, and gives no version: it takes over only after 2
+minutes without requests or open streams.
 
 ## OAuth logging and token handling
 

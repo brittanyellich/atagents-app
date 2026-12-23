@@ -11,6 +11,7 @@ import { createAtproto } from "./oauth.js";
 import { createReactions, reactionStage } from "./reactions.js";
 import { createRooms } from "./rooms.js";
 import { createSpaces, RESPONSE_MAX_BYTES } from "./spaces.js";
+import { drain } from "./shutdown.js";
 import { expiringStore } from "./store.js";
 
 const origin = appOrigin(process.env.APP_ORIGIN);
@@ -91,7 +92,7 @@ const iris =
         }),
       }
     : undefined;
-createApp({
+const server = createApp({
   eventGrants: process.env.CHAT_EVENT_GRANTS === "1",
   iris,
   ...(reacting.read && {
@@ -109,6 +110,8 @@ createApp({
   store,
   identity,
   events,
+  version: process.env.CHAT_VERSION,
 }).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
   console.log("atagents.chat at " + origin),
 );
+process.on("SIGTERM", drain(server, events));

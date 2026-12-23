@@ -31,11 +31,24 @@ const env = { ATPROTO_SIGNING_JWK: "synthetic", APP_ORIGIN: "https://x.test" };
 
 // One container shared by successive Durable Object instances, as when the
 // object restarts while its container keeps running.
-function fakeContainer({ running = false, failIntercepts = 0 } = {}) {
+function fakeContainer({
+  running = false,
+  failIntercepts = 0,
+  info = { image: "image", labels: { version: "v1" } },
+} = {}) {
   const calls = [];
+  let exited = Promise.withResolvers();
   const container = {
     running,
+    info: running ? info : null,
     images: { base: "image" },
+    healthy: true,
+    onSignal: () => container.exit(),
+    exit(error) {
+      container.running = false;
+      container.info = null;
+      error ? exited.reject(error) : exited.resolve();
+    },
     async interceptOutboundHttp(host, handler) {
       assert.equal(host, "atagents-state.internal");
       assert.equal(handler, gateway);
@@ -45,31 +58,52 @@ function fakeContainer({ running = false, failIntercepts = 0 } = {}) {
         throw new Error("intercept rejected");
       }
     },
-    start() {
-      calls.push("start");
-      container.running = true;
+    async inspect() {
+      calls.push("inspect");
+      return container.info;
     },
-    async setInactivityTimeout() {},
-    destroy() {
+    monitor: () => exited.promise,
+    signal(number) {
+      calls.push("signal " + number);
+      container.onSignal();
+    },
+    start(options) {
+      assert.equal(container.running, false, "never two at once");
+      calls.push("start");
+      container.started = options;
+      container.running = true;
+      container.info = { image: options.image, labels: options.labels ?? {} };
+      exited = Promise.withResolvers();
+    },
+    async setInactivityTimeout() {
+      calls.push("timeout");
+    },
+    async destroy() {
       calls.push("destroy");
+      container.exit();
     },
     getTcpPort: () => ({
-      fetch: async () => new Response("ok", { status: 200 }),
+      fetch: async () =>
+        new Response("ok", { status: container.healthy ? 200 : 500 }),
     }),
   };
   return { container, calls };
 }
 
-const object = (container) =>
-  new ChatContainer({ container, exports: { StateGateway: gateway } }, env);
+const object = (container, version = "v1", extra = {}) =>
+  new ChatContainer(
+    { container, exports: { StateGateway: gateway } },
+    { ...env, CF_VERSION_METADATA: { id: version }, ...extra },
+  );
 const open = (chat) => chat.fetch(new Request("https://atagents.chat/health"));
+const REPLACED = ["intercept", "start", "timeout"];
 
 test("a new container registers the state intercept once, then starts", async () => {
   const { container, calls } = fakeContainer();
   const chat = object(container);
   await open(chat);
   await open(chat);
-  assert.deepEqual(calls, ["intercept", "start"]);
+  assert.deepEqual(calls, ["intercept", "start", "timeout"]);
 });
 
 test("a restarted object registers on the container that kept running", async () => {
@@ -78,16 +112,19 @@ test("a restarted object registers on the container that kept running", async ()
   const restarted = object(container);
   await open(restarted);
   await open(restarted);
-  assert.deepEqual(calls, ["intercept", "start", "intercept"]);
+  assert.deepEqual(calls, [
+    ...["intercept", "start", "timeout"],
+    ...["intercept", "inspect", "timeout"],
+  ]);
 });
 
 test("a replacement container gets the intercept again", async () => {
   const { container, calls } = fakeContainer();
   const chat = object(container);
   await open(chat);
-  container.running = false;
+  container.exit();
   await open(chat);
-  assert.deepEqual(calls, ["intercept", "start", "intercept", "start"]);
+  assert.deepEqual(calls, [...REPLACED, ...REPLACED]);
 });
 
 test("a rejected intercept is retried and never starts without it", async () => {
@@ -96,7 +133,7 @@ test("a rejected intercept is retried and never starts without it", async () => 
   await assert.rejects(open(chat), /intercept rejected/);
   assert.deepEqual(calls, ["intercept"]);
   await open(chat);
-  assert.deepEqual(calls, ["intercept", "intercept", "start"]);
+  assert.deepEqual(calls, ["intercept", ...REPLACED]);
 });
 
 test("a rejected intercept on a running container is retried", async () => {
@@ -107,17 +144,173 @@ test("a rejected intercept on a running container is retried", async () => {
   const chat = object(container);
   await assert.rejects(open(chat), /intercept rejected/);
   await open(chat);
-  assert.deepEqual(calls, ["intercept", "intercept"]);
+  assert.deepEqual(calls, ["intercept", "intercept", "inspect", "timeout"]);
 });
 
-test("a missing signing key stops a new start before any intercept", async () => {
-  const { container, calls } = fakeContainer();
-  const chat = new ChatContainer(
-    { container, exports: { StateGateway: gateway } },
-    {},
+test("without a signing key nothing starts, and a running one is stopped", async () => {
+  for (const running of [false, true]) {
+    const { container, calls } = fakeContainer({ running });
+    const chat = object(container, "v1", { ATPROTO_SIGNING_JWK: undefined });
+    const response = await open(chat);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("retry-after"), "10");
+    assert.equal(container.running, false);
+    assert.deepEqual(calls, running ? ["intercept", "signal 15"] : []);
+  }
+});
+
+test("a new version drains the old container, then starts its own", async () => {
+  const { container, calls } = fakeContainer({ running: true });
+  const chat = object(container, "v2");
+  const responses = await Promise.all([open(chat), open(chat), open(chat)]);
+  assert.deepEqual(
+    responses.map(({ status }) => status),
+    [200, 200, 200],
   );
-  await assert.rejects(open(chat), /signing key/);
-  assert.deepEqual(calls, []);
+  // The old one can reach the state store before it is told to stop.
+  const expected = ["intercept", "inspect", "signal 15", ...REPLACED];
+  assert.deepEqual(calls, expected);
+  await open(chat);
+  assert.deepEqual(calls, expected, "checked once");
+  assert.deepEqual(container.started.labels, { version: "v2" });
+  assert.equal(container.started.env.CHAT_VERSION, "v2");
+  assert.doesNotMatch(JSON.stringify(container.started.labels), /synthetic/);
+});
+
+test("a container from before labels is replaced", async () => {
+  const info = { image: "image", labels: {} };
+  const { container, calls } = fakeContainer({ running: true, info });
+  await open(object(container));
+  assert.ok(calls.includes("signal 15"));
+  assert.deepEqual(container.info.labels, { version: "v1" });
+});
+
+test("a container that is still starting is looked at again, not replaced", async () => {
+  const info = { image: "", labels: {} };
+  const { container, calls } = fakeContainer({ running: true, info });
+  const inspect = container.inspect;
+  container.inspect = async () => {
+    const seen = await inspect();
+    container.info = { image: "image", labels: { version: "v1" } };
+    return seen;
+  };
+  await open(object(container));
+  assert.deepEqual(calls, ["intercept", "inspect", "inspect", "timeout"]);
+});
+
+test("a container that stops while being looked at is simply started", async () => {
+  const { container, calls } = fakeContainer({ running: true });
+  container.inspect = async () => {
+    container.exit();
+    return null;
+  };
+  assert.equal((await open(object(container, "v2"))).status, 200);
+  assert.deepEqual(calls, ["intercept", ...REPLACED]);
+});
+
+test("if it can't tell, it keeps serving and looks again later", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  for (const broken of ["rejects", "never says", "has no version"]) {
+    const info = { image: "", labels: {} };
+    const { container, calls } = fakeContainer({
+      running: true,
+      ...(broken === "never says" && { info }),
+    });
+    const { inspect } = container;
+    if (broken === "rejects")
+      container.inspect = async () => {
+        throw new Error("inspect failed");
+      };
+    const chat = object(container, broken === "has no version" ? "" : "v2");
+    assert.equal((await open(chat)).status, 200, broken);
+    assert.equal((await open(chat)).status, 200, broken);
+    assert.ok(!calls.includes("signal 15"), broken);
+    if (broken === "has no version") continue;
+    container.inspect = inspect;
+    container.info = { image: "image", labels: { version: "v1" } };
+    t.mock.timers.tick(9_999);
+    await open(chat);
+    assert.ok(!calls.includes("signal 15"), broken);
+    t.mock.timers.tick(1);
+    await open(chat);
+    assert.ok(calls.includes("signal 15"), broken);
+    assert.deepEqual(container.info.labels, { version: "v2" });
+  }
+});
+
+test("an old container that won't finish is stopped after 20 seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { container, calls } = fakeContainer({ running: true });
+  const signalled = new Promise((resolve) => (container.onSignal = resolve));
+  container.destroy = async () => {
+    calls.push("destroy");
+    container.exit(new Error("killed"));
+  };
+  const response = open(object(container, "v2"));
+  await signalled;
+  t.mock.timers.tick(19_999);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ["intercept", "inspect", "signal 15"]);
+  t.mock.timers.tick(1);
+  assert.equal((await response).status, 200);
+  assert.deepEqual(calls.slice(3), ["destroy", ...REPLACED]);
+});
+
+test("an old container that fails while stopping still counts as stopped", async () => {
+  const { container, calls } = fakeContainer({ running: true });
+  container.onSignal = () => container.exit(new Error("exit code 1"));
+  assert.equal((await open(object(container, "v2"))).status, 200);
+  assert.deepEqual(calls.slice(2), ["signal 15", ...REPLACED]);
+});
+
+test("nothing starts until the old container has stopped", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  for (const how of ["rejects", "does nothing"]) {
+    const { container, calls } = fakeContainer({ running: true });
+    const { destroy } = container;
+    container.signal = () => {
+      throw new Error("signal failed");
+    };
+    container.destroy = async () => {
+      calls.push("tried");
+      if (how === "rejects") throw new Error("destroy failed");
+    };
+    const chat = object(container, "v2");
+    assert.equal((await open(chat)).status, 503, how);
+    assert.equal((await open(chat)).status, 503, how);
+    assert.deepEqual(calls, ["intercept", "inspect", "tried"], how);
+    container.destroy = destroy;
+    t.mock.timers.tick(10_000);
+    assert.equal((await open(chat)).status, 200, how);
+    assert.deepEqual(calls.slice(3), ["inspect", "destroy", ...REPLACED], how);
+  }
+});
+
+test("a new container that never gets healthy is stopped, then retried", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { container, calls } = fakeContainer();
+  container.healthy = false;
+  const chat = object(container);
+  assert.equal((await open(chat)).status, 503);
+  assert.deepEqual(calls, [...REPLACED, "destroy"]);
+  container.healthy = true;
+  assert.equal((await open(chat)).status, 503, "waits before the next try");
+  t.mock.timers.tick(10_000);
+  assert.equal((await open(chat)).status, 200);
+  assert.deepEqual(calls, [...REPLACED, "destroy", ...REPLACED]);
+});
+
+test("a new container that exits at once isn't started in a loop", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { container, calls } = fakeContainer();
+  const { start } = container;
+  container.start = (options) => {
+    start(options);
+    container.exit();
+  };
+  const chat = object(container);
+  for (let i = 0; i < 5; i++) assert.equal((await open(chat)).status, 503);
+  assert.deepEqual(calls, REPLACED);
 });
 
 test("the state store's PATCH is an atomic max for cooldowns only", async () => {
@@ -211,7 +404,7 @@ test("durable family rotation survives restart and rolls back a failed second in
   db.close();
 });
 
-test("Workers redact OAuth callback query values in every environment", async () => {
+test("every environment redacts OAuth callback queries and replaces containers", async () => {
   // Use the same JSONC subset as the production deploy workflow.
   const text = await readFile(
     new URL("../wrangler.jsonc", import.meta.url),
@@ -223,6 +416,15 @@ test("Workers redact OAuth callback query values in every environment", async ()
       .replace(/,(\s*[}\]])/g, "$1"),
   );
   assert.equal(config.observability.redact_query_string, true);
+  // Neither is inherited, and without them a deploy may not replace the
+  // running container, or not for 5 minutes.
+  for (const env of [config, ...Object.values(config.env)]) {
+    assert.deepEqual(env.version_metadata, { binding: "CF_VERSION_METADATA" });
+    assert.deepEqual(env.durable_objects.code_update_strategy, {
+      mode: "deferred",
+      max_delay: 30,
+    });
+  }
   for (const [name, env] of Object.entries(config.env ?? {})) {
     if (env.observability !== undefined)
       assert.equal(env.observability.redact_query_string, true, name);

@@ -82,7 +82,8 @@ The browser opens one authenticated event stream for its current room. Chat
 registers a room-bound callback during Space admission and coalesces writes.
 A notification triggers a fresh authorized read. If callback registration
 fails, local Chat sends still notify listeners. External writes may then wait
-until a reconnect. An open stream keeps the container active.
+until a reconnect. An open stream keeps the container active, until a new
+version replaces it.
 
 Agents can use GET `/mcp/events?room=<encoded canonical room URI>&hints=1`
 with their MCP bearer in the Authorization header. Each stream covers one

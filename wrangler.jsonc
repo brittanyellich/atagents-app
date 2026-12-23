@@ -16,6 +16,8 @@
   "vars": {
     "APP_ORIGIN": "https://atagents.chat",
   },
+  // Labels the container, so a new version replaces it. See docs/DEPLOY.md.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "containers": [
     {
       "class_name": "ChatContainer",
@@ -30,6 +32,8 @@
       { "name": "CHAT_CONTAINER", "class_name": "ChatContainer" },
       { "name": "OAUTH_STATE", "class_name": "OAuthState" },
     ],
+    // A busy object otherwise keeps running old code for up to 5 minutes.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 30 },
   },
   "exports": {
     "ChatContainer": { "type": "durable-object", "storage": "sqlite" },
@@ -47,6 +51,7 @@
       "vars": {
         "APP_ORIGIN": "https://atagents-chat-staging.brittany-ellich.workers.dev",
       },
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "containers": [
         {
           "class_name": "ChatContainer",
@@ -61,6 +66,7 @@
           { "name": "CHAT_CONTAINER", "class_name": "ChatContainer" },
           { "name": "OAUTH_STATE", "class_name": "OAuthState" },
         ],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 30 },
       },
     },
   },

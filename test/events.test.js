@@ -641,3 +641,27 @@ for (const code of ["SlowClient", "KEEPALIVE_AUTH"])
     assert.equal(res.listenerCount("drain"), 0);
     assert.equal(events.size(), 0);
   });
+
+test("shutting down ends every stream, and new ones, without saying paused", async () => {
+  const { events } = setup();
+  const sent = [];
+  let closed = 0;
+  const subscribe = (room) =>
+    events.subscribe({
+      actor: OWNER,
+      room,
+      connection: "c",
+      send: (event) => sent.push(event),
+      close: () => closed++,
+    });
+  await subscribe(ROOM);
+  await subscribe(OTHER);
+  assert.deepEqual(sent, ["ready", "ready"]);
+  events.shutdown();
+  assert.equal(closed, 2);
+  assert.equal(events.size(), 0);
+  await subscribe(ROOM);
+  assert.equal(closed, 3);
+  assert.equal(events.size(), 0);
+  assert.deepEqual(sent, ["ready", "ready"]);
+});

@@ -93,7 +93,10 @@ jobs:
       - name: Deploy the Worker and container
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.ndjson
         run: $WRANGLER deploy $ENV_ARGS
+      - name: Confirm the new container is the one running
+        run: node scripts/confirm-version.mjs "$APP_ORIGIN" "$RUNNER_TEMP/wrangler-output.ndjson"
       - name: Check the site, OAuth client and MCP discovery
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 10 --max-time 40 "$APP_ORIGIN/health"
