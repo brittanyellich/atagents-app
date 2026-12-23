@@ -107,6 +107,8 @@ export function createApp({
   // add their own. Never passed on to MCP.
   reactions,
   canReact = false,
+  // The deployed Worker version that started this process.
+  version,
 }) {
   const app = express();
   const secure = origin.startsWith("https:");
@@ -249,7 +251,12 @@ export function createApp({
     next();
   }
 
-  app.get("/health", (_req, res) => res.sendStatus(204));
+  // The version comes from this process, so it shows which one is running.
+  app.get("/health", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (version) res.set("X-Atagents-Version", version);
+    res.sendStatus(204);
+  });
   app.get("/llms.txt", (_req, res) =>
     res.type("text/plain; charset=utf-8").send(llmsTxt(origin)),
   );

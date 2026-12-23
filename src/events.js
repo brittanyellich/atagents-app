@@ -92,6 +92,8 @@ export function createEvents({
     renewals.set(room, timer);
   }
 
+  let stopping = false;
+
   function stop(sub, event, data) {
     if (sub.identifiersOnly) {
       data = { code: event === "access-lost" ? "MEMBERSHIP" : data.code };
@@ -357,6 +359,10 @@ export function createEvents({
       close,
       onSubscribed,
     }) {
+      if (stopping) {
+        close();
+        return () => {};
+      }
       const room = parseRoom(roomUri).uri;
       if (
         count((s) => s.actor === actor) >= limits.perActor ||
@@ -394,6 +400,17 @@ export function createEvents({
       // one catch-up.
       await deliver(sub);
       return () => remove(sub);
+    },
+
+    // Ends every stream without `paused`, which tells clients to stop: these
+    // should reconnect, to the process that replaces this one.
+    shutdown() {
+      stopping = true;
+      for (const set of [...subscribers.values()])
+        for (const sub of [...set]) {
+          remove(sub);
+          sub.close();
+        }
     },
 
     size: () => count(() => true),

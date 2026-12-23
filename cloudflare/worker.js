@@ -3,6 +3,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 const PORT = 8080;
 const STATE_HOST = "atagents-state.internal";
 const DAY = 86400_000;
+const IDLE_MS = 120_000;
 
 export class OAuthState extends DurableObject {
   constructor(ctx, env) {
@@ -258,12 +259,43 @@ export class StateGateway extends WorkerEntrypoint {
   }
 }
 
+// A deploy, or a changed secret or setting, doesn't stop a running container:
+// with the durable_object scheduling policy that is our job.
+// https://developers.cloudflare.com/containers/guides/image-management/#roll-out-a-named-image-update
+const SIGTERM = 15;
+const DRAIN_MS = 20_000;
+const RETRY_MS = 10_000;
+
+class NotReady extends Error {}
+
+const log = (event, error) =>
+  console.warn(
+    JSON.stringify({ event, ...(error && { error: String(error.message) }) }),
+  );
+
 export class ChatContainer extends DurableObject {
+  // Set once the running container is known to be this version's. This
+  // object's own code and settings never change, so once is enough.
+  current = false;
+  checkAt = 0;
+  retryAt = 0;
+
   async fetch(request) {
     this.starting ??= this.ensureReady().finally(() => {
       this.starting = undefined;
     });
-    await this.starting;
+    try {
+      await this.starting;
+    } catch (error) {
+      if (!(error instanceof NotReady)) throw error;
+      return new Response("Agent Chat is restarting. Try again soon.", {
+        status: 503,
+        headers: {
+          "Retry-After": String(RETRY_MS / 1000),
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     const url = new URL(request.url);
     url.protocol = "http:";
     url.host = "container";
@@ -277,15 +309,21 @@ export class ChatContainer extends DurableObject {
     return this.ctx.container.getTcpPort(PORT).fetch(forwarded);
   }
 
-  async ensureReady() {
+  // Waits before the next try, so a container that can't start isn't
+  // restarted by every request.
+  notReady(event, error) {
+    log(event, error);
+    this.retryAt = Date.now() + RETRY_MS;
+    return new NotReady(event);
+  }
+
+  // Intercepts last until the container stops and can be registered on a
+  // running one, so a restarted Durable Object that finds its container still
+  // running installs it once per object; a new container needs it again.
+  // Without it the container can't reach its state store.
+  // https://developers.cloudflare.com/containers/api/durable-object-container/#interceptoutboundhttp
+  async intercept() {
     const container = this.ctx.container;
-    if (!container.running && !this.env.ATPROTO_SIGNING_JWK)
-      throw new Error("Missing AT Protocol signing key.");
-    // Intercepts last until the container stops and can be registered on a
-    // running one, so a restarted Durable Object that finds its container still
-    // running installs it once per object; a new container needs it again.
-    // Without it the container can't reach its state store.
-    // https://developers.cloudflare.com/containers/api/durable-object-container/#interceptoutboundhttp
     if (!container.running) this.interceptionReady = undefined;
     this.interceptionReady ??= container
       .interceptOutboundHttp(STATE_HOST, this.ctx.exports.StateGateway)
@@ -294,14 +332,87 @@ export class ChatContainer extends DurableObject {
         throw error;
       });
     await this.interceptionReady;
+  }
+
+  // Whether the running container was started by another version. The version
+  // ID changes with every deploy, secret and setting, so it covers them all.
+  async outdated(container, version) {
+    if (!version) throw new Error("No version ID.");
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const info = await container.inspect();
+      if (!info) return false; // It has just stopped.
+      if (info.labels?.version) return info.labels.version !== version;
+      if (info.image) return true; // From before containers were labelled.
+      await scheduler.wait(200); // Still starting: nothing to compare yet.
+    }
+    throw new Error("The container is still starting.");
+  }
+
+  // Lets work in progress finish, then stops the container for certain. A new
+  // one must never start beside it.
+  async stop(container) {
+    try {
+      // Rejects when the process fails, which is stopped all the same.
+      const stopped = container.monitor().catch(() => {});
+      container.signal(SIGTERM);
+      let timer;
+      const limit = new Promise((resolve) => {
+        timer = setTimeout(resolve, DRAIN_MS);
+      });
+      await Promise.race([stopped, limit]);
+      clearTimeout(timer);
+    } catch (error) {
+      log("container_drain_failed", error);
+    }
+    try {
+      if (container.running) await container.destroy();
+    } catch (error) {
+      log("container_destroy_failed", error);
+    }
+    if (container.running) throw this.notReady("container_stop_failed");
+  }
+
+  async ensureReady() {
+    if (Date.now() < this.retryAt) throw new NotReady("waiting");
+    const container = this.ctx.container;
+    const key = this.env.ATPROTO_SIGNING_JWK;
+    const version = this.env.CF_VERSION_METADATA?.id;
+    if (container.running) {
+      // On the old container too: draining has to reach the state store.
+      await this.intercept();
+      if (!key) await this.stop(container);
+      else if (!this.current && Date.now() >= this.checkAt) {
+        let outdated = false;
+        try {
+          outdated = await this.outdated(container, version);
+          this.current = !outdated;
+          if (this.current && container.running)
+            // A restarted Durable Object starts without one.
+            await container.setInactivityTimeout(IDLE_MS);
+        } catch (error) {
+          // Keep serving. The deploy job sees the old version and fails.
+          log("container_check_failed", error);
+          this.checkAt = Date.now() + RETRY_MS;
+        }
+        if (outdated) {
+          log("container_replaced");
+          await this.stop(container);
+        }
+      }
+    }
+    if (!key) throw this.notReady("signing_key_missing");
     if (!container.running) {
+      await this.intercept();
       container.start({
         image: container.images.base,
         instance: "lite",
         enableInternet: true,
+        // Never a secret, or anything made from one.
+        ...(version && { labels: { version } }),
         env: {
           ATAGENTS_CLOUDFLARE: "1",
           APP_ORIGIN: this.env.APP_ORIGIN,
+          ...(version && { CHAT_VERSION: version }),
           ...(this.env.CHAT_EVENT_GRANTS === "1"
             ? { CHAT_EVENT_GRANTS: "1" }
             : {}),
@@ -314,14 +425,15 @@ export class ChatContainer extends DurableObject {
                 IRIS_DID: this.env.IRIS_DID,
               }
             : {}),
-          ATPROTO_SIGNING_JWK: this.env.ATPROTO_SIGNING_JWK,
+          ATPROTO_SIGNING_JWK: key,
           PORT: String(PORT),
         },
       });
-      await container.setInactivityTimeout(120_000);
+      this.current = true;
+      await container.setInactivityTimeout(IDLE_MS);
     }
     const port = container.getTcpPort(PORT);
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 100 && container.running; attempt++) {
       try {
         const response = await port.fetch("http://container/health", {
           signal: AbortSignal.timeout(1000),
@@ -333,7 +445,13 @@ export class ChatContainer extends DurableObject {
       }
       await scheduler.wait(200);
     }
-    throw new Error("atagents.chat did not start.");
+    // Its label is current, so nothing else would ever replace it.
+    try {
+      if (container.running) await container.destroy();
+    } catch (error) {
+      log("container_stop_failed", error);
+    }
+    throw this.notReady("container_unhealthy");
   }
 }
 
