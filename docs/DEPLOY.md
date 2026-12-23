@@ -71,8 +71,9 @@ Worker does, on the first request the new version handles:
 1. Each container is labelled with the Worker version that started it. Every
    deploy, secret and setting makes a new version.
 2. If the labels differ, the old container gets SIGTERM. It ends event streams,
-   which reconnect, and finishes open requests. After 20 seconds it is
-   stopped regardless.
+   which reconnect, and finishes open requests. It also finishes saving any
+   account sign-in or token refresh, even if whoever asked has gone. After 20
+   seconds it is stopped regardless.
 3. The new container starts. Requests wait for it.
 
 A busy Worker can keep running old code for 30 seconds after a deploy

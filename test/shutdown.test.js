@@ -44,7 +44,7 @@ const APP = `
     }),
   );
   const server = app.listen(0, "127.0.0.1", () => console.log(server.address().port));
-  process.on("SIGTERM", drain(server, events));
+  process.on("SIGTERM", drain(server, events, { saving: () => false }));
   setInterval(() => {}, 1000); // Other work must not keep it alive.
 `;
 
@@ -98,6 +98,106 @@ test("SIGTERM ends streams at once, finishes open requests, then exits", async (
     Date.now() - slowEnded < 2000,
     "an idle connection doesn't hold it",
   );
+});
+
+// Each path makes the app refresh an expired account token. The account server
+// (test/fixtures/grants-app.mjs) takes 400 ms to answer and saving takes 200.
+async function grants(t) {
+  const app = await run(t, ["test/fixtures/grants-app.mjs"]);
+  let text = "";
+  app.child.stdout.on("data", (chunk) => (text += chunk));
+  const said = async (line) => {
+    for (let i = 0; i < 200 && !text.includes(line + "\n"); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(text.includes(line + "\n"), `no "${line}" in:\n${text}`);
+  };
+  return {
+    ...app,
+    said,
+    text: () => text,
+    // Asks, then hangs up once the account server has the old token or code.
+    async hangUp(path, token) {
+      const req = request({ host: "127.0.0.1", port: app.line, path });
+      req.on("error", () => {});
+      req.end();
+      await said("asked " + token);
+      req.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    },
+  };
+}
+
+for (const [name, path, token] of [
+  ["a token refresh", "/use/participant", "participant"],
+  ["a bound connection's refresh", "/bound", "bound"],
+  ["a sign-in", "/callback", "code"],
+])
+  test(`SIGTERM waits for ${name} to be saved after the caller hangs up`, async (t) => {
+    const app = await grants(t);
+    await app.hangUp(path, token);
+    app.child.kill("SIGTERM");
+    assert.deepEqual(await app.exited, [0, null]);
+    assert.match(app.text(), new RegExp(`saved after-${token}\n`));
+  });
+
+test("SIGTERM waits for a refresh started by an event stream's membership check", async (t) => {
+  const app = await grants(t);
+  const req = request({
+    host: "127.0.0.1",
+    port: app.line,
+    path: "/stream?room=" + encodeURIComponent(ROOM),
+  });
+  const ended = once(req, "response").then(([res]) =>
+    once(res.resume(), "end"),
+  );
+  req.end();
+  await app.said("asked participant");
+  app.child.kill("SIGTERM");
+  await ended;
+  assert.doesNotMatch(app.text(), /saved/, "the stream doesn't wait");
+  assert.deepEqual(await app.exited, [0, null]);
+  assert.match(app.text(), /saved after-participant\n/);
+});
+
+test("SIGTERM waits for a second refresh that starts while stopping", async (t) => {
+  const app = await grants(t);
+  await app.hangUp("/twice", "participant");
+  app.child.kill("SIGTERM");
+  assert.deepEqual(await app.exited, [0, null]);
+  assert.match(
+    app.text(),
+    /saved after-participant\nasked after-participant\n[^]*saved after-after-participant\n/,
+  );
+});
+
+test("a failed refresh neither crashes the stop nor cuts off another", async (t) => {
+  const app = await grants(t);
+  await app.hangUp("/use/bad", "bad");
+  await app.hangUp("/use/participant", "participant");
+  app.child.kill("SIGTERM");
+  assert.deepEqual(await app.exited, [0, null]);
+  assert.match(app.text(), /failed bad\n[^]*saved after-participant\n/);
+});
+
+test("a stuck refresh leaves the others time to finish", async (t) => {
+  const app = await grants(t);
+  await app.hangUp("/use/stuck", "stuck");
+  await app.hangUp("/use/participant", "participant");
+  app.child.kill("SIGTERM");
+  await app.said("saved after-participant");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(app.child.exitCode, null, "still waiting");
+  // As the Worker does after 20 seconds.
+  app.child.kill("SIGKILL");
+  assert.deepEqual(await app.exited, [null, "SIGKILL"]);
+});
+
+test("SIGTERM stops an idle app at once", async (t) => {
+  const app = await grants(t);
+  const before = Date.now();
+  app.child.kill("SIGTERM");
+  assert.deepEqual(await app.exited, [0, null]);
+  assert.ok(Date.now() - before < 1000);
 });
 
 test("the app itself stops cleanly on SIGTERM and gives its version", async (t) => {

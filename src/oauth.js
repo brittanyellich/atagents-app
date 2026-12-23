@@ -171,6 +171,18 @@ export function createAtproto(
     sessionKey,
   );
   const locks = new Map();
+  // Work that spends a single-use token or code and then saves what it got.
+  // Stopping in between loses the grant, whether or not anyone still waits
+  // for the answer. See shutdown.js.
+  let unsaved = 0;
+  async function saving(fn) {
+    unsaved++;
+    try {
+      return await fn();
+    } finally {
+      unsaved--;
+    }
+  }
   const metadata = clientMetadata(origin, {
     confidential: Boolean(key),
     reactions,
@@ -209,7 +221,7 @@ export function createAtproto(
               .then(() => (bound ? bound.exclusive(fn) : fn()));
             locks.set(lock, next);
             try {
-              return await next;
+              return await saving(() => next);
             } finally {
               if (locks.get(lock) === next) locks.delete(lock);
             }
@@ -220,6 +232,40 @@ export function createAtproto(
     return cache.get(purpose);
   }
   const base = client("signin");
+
+  async function callback(params, acceptsState) {
+    // Check the browser binding before exchanging the upstream code.
+    const saved = await state.get(params.get("state"));
+    const requested = saved && JSON.parse(saved.appState);
+    if (
+      !requested ||
+      (forSpaces(requested.purpose) && requested.spaceType !== SPACE_TYPE) ||
+      !(await acceptsState(requested.appState))
+    )
+      throw authError("expired");
+    if (params.get("error"))
+      throw authError("issuer", { issuerError: params.get("error") });
+    let session;
+    try {
+      ({ session } = await client(requested.purpose).callback(params));
+    } catch (error) {
+      throw authError("exchange", { cause: error?.name });
+    }
+    const { scope } = await session.getTokenInfo();
+    const missing = missingScopes(scope, requested.scope, session.did);
+    // The library has saved the session by now. One that can do more than
+    // react, or less, must not stay.
+    if (
+      requested.purpose === "reactions" &&
+      !exactScopes(scope, requested.scope, session.did)
+    ) {
+      await session.signOut().catch(() => {});
+      throw authError("scope", { missingCount: missing.length });
+    }
+    if (missing.length)
+      throw authError("scope", { missingCount: missing.length });
+    return { did: session.did, purpose: requested.purpose, scope };
+  }
 
   return {
     clientMetadata: base.clientMetadata,
@@ -247,39 +293,8 @@ export function createAtproto(
         signal: AbortSignal.timeout(15000),
       });
     },
-    async callback(params, acceptsState) {
-      // Check the browser binding before exchanging the upstream code.
-      const saved = await state.get(params.get("state"));
-      const requested = saved && JSON.parse(saved.appState);
-      if (
-        !requested ||
-        (forSpaces(requested.purpose) && requested.spaceType !== SPACE_TYPE) ||
-        !(await acceptsState(requested.appState))
-      )
-        throw authError("expired");
-      if (params.get("error"))
-        throw authError("issuer", { issuerError: params.get("error") });
-      let session;
-      try {
-        ({ session } = await client(requested.purpose).callback(params));
-      } catch (error) {
-        throw authError("exchange", { cause: error?.name });
-      }
-      const { scope } = await session.getTokenInfo();
-      const missing = missingScopes(scope, requested.scope, session.did);
-      // The library has saved the session by now. One that can do more than
-      // react, or less, must not stay.
-      if (
-        requested.purpose === "reactions" &&
-        !exactScopes(scope, requested.scope, session.did)
-      ) {
-        await session.signOut().catch(() => {});
-        throw authError("scope", { missingCount: missing.length });
-      }
-      if (missing.length)
-        throw authError("scope", { missingCount: missing.length });
-      return { did: session.did, purpose: requested.purpose, scope };
-    },
+    callback: (params, acceptsState) =>
+      saving(() => callback(params, acceptsState)),
     participantCommitment: (connection) =>
       prepareConnection(sessions, connection),
     bindParticipant: (binding, digest) =>
@@ -295,6 +310,8 @@ export function createAtproto(
         client(id, exact, wrapFetch).restore(agent),
       ),
     restore: (purpose, did) => client(purpose).restore(did),
+    // True while a refresh or a sign-in is running or waiting its turn.
+    saving: () => unsaved > 0,
   };
 }
 
