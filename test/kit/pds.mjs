@@ -1,8 +1,9 @@
 // Helpers for acceptance against a disposable vlPDS (test/kit/pds/build.sh).
 import { randomBytes } from "node:crypto";
 import { createAtproto } from "../../src/oauth.js";
+import { createReactions } from "../../src/reactions.js";
 import { createRooms } from "../../src/rooms.js";
-import { OWNER_SETUP, PARTICIPANT } from "../../src/scopes.js";
+import { OWNER_SETUP, PARTICIPANT, REACTIONS } from "../../src/scopes.js";
 import { createSpaces } from "../../src/spaces.js";
 import { expiringStore } from "../../src/store.js";
 import { approve } from "./consent.mjs";
@@ -38,7 +39,11 @@ export function world(origin = "http://127.0.0.1:9") {
     if (!stores.has(name)) stores.set(name, expiringStore(ttl));
     return stores.get(name);
   };
-  const atproto = createAtproto(origin, { store, localPds: PDS });
+  const atproto = createAtproto(origin, {
+    store,
+    localPds: PDS,
+    reactions: true,
+  });
   const spaces = createSpaces({ resolve: atproto.resolve, allowHttp: true });
   const rooms = createRooms({
     grants: atproto,
@@ -46,8 +51,13 @@ export function world(origin = "http://127.0.0.1:9") {
     store,
     resolve: atproto.resolve,
   });
+  const reactions = createReactions({ grants: atproto, rooms, spaces });
   async function grant(who, purpose) {
-    const scope = { owner: OWNER_SETUP, participant: PARTICIPANT }[purpose];
+    const scope = {
+      owner: OWNER_SETUP,
+      participant: PARTICIPANT,
+      reactions: REACTIONS,
+    }[purpose];
     const url = await atproto.authorize(who.handle, {
       purpose,
       scope,
@@ -58,7 +68,7 @@ export function world(origin = "http://127.0.0.1:9") {
       { identifier: who.handle, password: who.password },
       origin,
     );
-    await atproto.callback(back.searchParams, async () => true);
+    return atproto.callback(back.searchParams, async () => true);
   }
-  return { atproto, spaces, rooms, grant, store };
+  return { atproto, spaces, rooms, reactions, grant, store };
 }

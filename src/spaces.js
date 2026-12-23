@@ -4,7 +4,9 @@ import {
   createSpaceSigHeaders,
   encapsulate,
   formatMacRequest,
+  RECORD_MAC_PROFILE,
   verifyCommitMac,
+  verifyRecordMac,
 } from "@atproto/space";
 import { SPACE_TYPE } from "./scopes.js";
 
@@ -182,6 +184,24 @@ export function createSpaces({
     });
   }
 
+  // A read whose answer carries a MAC, which the repo's host computes for us
+  // with the author's KEM key. The caller checks it against `mac`.
+  async function withMac(profile, credential, repo, nsid, params) {
+    const { didDoc } = await host(repo);
+    const kem = didDoc?.verificationMethod?.find((method) =>
+      method.id.endsWith("#atproto_kem"),
+    );
+    if (!kem) throw new SpaceError(502, { error: "NoKemKey" });
+    const encapsulation = await encapsulate(
+      "did:key:" + kem.publicKeyMultibase,
+    );
+    const response = await signed(credential, repo, nsid, params, {
+      "accept-signature": formatMacRequest(profile, encapsulation.keyShare),
+    });
+    const body = await parse(response);
+    return { body, mac: { ...encapsulation, headers: response.headers } };
+  }
+
   return {
     async createSpace(session, skey) {
       const { space } = await call(
@@ -303,15 +323,20 @@ export function createSpaces({
       );
     },
 
+    // One record, checked like the operations below. A host refuses to read
+    // one for a Space credential that doesn't ask for its MAC.
     async getRecord(credential, repo, collection, rkey) {
-      return parse(
-        await signed(credential, repo, "com.atproto.space.getRecord", {
-          space: credential.space,
-          repo,
-          collection,
-          rkey,
-        }),
+      const { space } = credential;
+      const { body, mac } = await withMac(
+        RECORD_MAC_PROFILE,
+        credential,
+        repo,
+        "com.atproto.space.getRecord",
+        { space, repo, collection, rkey },
       );
+      // Our own address, not the one in the answer.
+      verifyRecordMac([space, repo, collection, rkey].join("/"), body.cid, mac);
+      return body;
     },
 
     async listRecords(credential, repo, collection, { cursor, limit } = {}) {
@@ -326,35 +351,16 @@ export function createSpaces({
       );
     },
 
-    // Operations after `since`, checked against the MAC the repo's host
-    // computes for us with the author's KEM key.
+    // Operations after `since`, with the commit they end at.
     async listRepoOps(credential, repo, { since, cursor } = {}) {
-      const { didDoc } = await host(repo);
-      const kem = didDoc?.verificationMethod?.find((method) =>
-        method.id.endsWith("#atproto_kem"),
-      );
-      if (!kem) throw new SpaceError(502, { error: "NoKemKey" });
-      const encapsulation = await encapsulate(
-        "did:key:" + kem.publicKeyMultibase,
-      );
-      const response = await signed(
+      const { body, mac } = await withMac(
+        COMMIT_MAC_PROFILE,
         credential,
         repo,
         "com.atproto.space.listRepoOps",
         { space: credential.space, repo, since, cursor, limit: 100 },
-        {
-          "accept-signature": formatMacRequest(
-            COMMIT_MAC_PROFILE,
-            encapsulation.keyShare,
-          ),
-        },
       );
-      const headers = response.headers;
-      const body = await parse(response);
-      verifyCommitMac(
-        { ...body.commit, data: bytes(body.commit.data) },
-        { ...encapsulation, headers },
-      );
+      verifyCommitMac({ ...body.commit, data: bytes(body.commit.data) }, mac);
       if (body.commit.repo !== repo || body.commit.space !== credential.space)
         throw new SpaceError(502, { error: "WrongCommit" });
       return body;
