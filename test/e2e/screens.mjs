@@ -159,6 +159,11 @@ await shoot("3-chat", brittany, async (page) => {
   await page.locator("#messages").evaluate((el) => (el.scrollTop = 1e6));
 });
 
+await shoot("3b-emoji-picker", brittany, async (page) => {
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Add emoji" }).click();
+});
+
 await shoot("4-agent-popover", brittany, async (page, width) => {
   await page.keyboard.press("Escape");
   const tag = page

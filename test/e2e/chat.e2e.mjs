@@ -284,6 +284,78 @@ test("browser to agent and back, live, with attribution", async (t) => {
   assert.equal(box.pending(), undefined, "my own reply does not notify me");
 });
 
+test("the emoji picker works by keyboard and never sends the message", async () => {
+  const box = alicePage.getByLabel("Message", { exact: true });
+  const button = alicePage.getByRole("button", { name: "Add emoji" });
+  const panel = alicePage.getByRole("dialog", { name: "Choose an emoji" });
+  const search = panel.getByLabel("Search emoji");
+  const focused = () =>
+    alicePage.evaluate(() => document.activeElement.getAttribute("aria-label"));
+  const sent = [];
+  const record = (request) =>
+    request.url().endsWith("/api/room/messages") && sent.push(request);
+  alicePage.on("request", record);
+
+  // Search, then Enter: replaces the selection and returns to the message.
+  await box.fill("Ship it now");
+  await box.evaluate((el) => el.setSelectionRange(5, 7));
+  await alicePage.keyboard.press("Tab");
+  await alicePage.keyboard.press("Enter");
+  await panel.waitFor();
+  assert.equal(await button.getAttribute("aria-expanded"), "true");
+  assert.equal(await focused(), "Search emoji");
+  await alicePage.keyboard.press("Enter");
+  assert.equal(await panel.isVisible(), true, "an empty search picks nothing");
+  await alicePage.keyboard.type("rocket");
+  await alicePage.keyboard.press("Enter");
+  await panel.waitFor({ state: "hidden" });
+  await alicePage.keyboard.type("!");
+  assert.equal(await box.inputValue(), "Ship 🚀! now");
+
+  // Arrow keys: one down is one row, as laid out on the screen.
+  await button.click();
+  await alicePage.keyboard.press("ArrowDown");
+  assert.equal(await focused(), "thumbs up");
+  const top = await panel.getByRole("button").first().boundingBox();
+  await alicePage.keyboard.press("ArrowDown");
+  const below = await panel.locator(":focus").boundingBox();
+  assert.equal(below.x, top.x);
+  assert.ok(below.y > top.y);
+  await alicePage.keyboard.press("ArrowUp");
+  await alicePage.keyboard.press("ArrowUp");
+  assert.equal(await focused(), "Search emoji");
+  await search.fill("nothing like this");
+  await panel.getByText("No emoji found.").waitFor();
+  await alicePage.keyboard.press("Enter");
+  assert.equal(await panel.isVisible(), true);
+  await alicePage.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  assert.equal(await focused(), "Add emoji");
+
+  // By pointer, and closing by clicking or tabbing away.
+  await button.click();
+  await panel.getByRole("button", { name: "red heart" }).click();
+  assert.equal(await box.inputValue(), "Ship 🚀!❤️ now");
+  await button.click();
+  await alicePage.getByRole("heading", { name: "Launch plan" }).click();
+  await panel.waitFor({ state: "hidden" });
+  await button.click();
+  await alicePage.keyboard.press("Tab");
+  await alicePage.keyboard.press("Tab");
+  await panel.waitFor({ state: "hidden" });
+
+  // The message's length limit still holds.
+  await box.fill("x".repeat(10000));
+  await button.click();
+  await panel.getByRole("button", { name: "red heart" }).click();
+  assert.equal((await box.inputValue()).length, 10000);
+
+  assert.equal(sent.length, 0);
+  alicePage.off("request", record);
+  await box.fill("");
+  assert.deepEqual(alicePage.errors, []);
+});
+
 test("a send whose response is lost retries with the same message ID", async () => {
   // Disconnect delivery too, or push can confirm the write before Retry.
   await alicePage.evaluate(() => window.dispatchEvent(new Event("pagehide")));

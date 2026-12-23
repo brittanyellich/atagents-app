@@ -584,7 +584,39 @@
                   aria-describedby="composer-hint"
                   required
                 ></textarea>
+                <button
+                  id="emoji-button"
+                  type="button"
+                  class="emoji-button"
+                  aria-label="Add emoji"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-controls="emoji-panel"
+                >
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path
+                      d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5v.01M15 9.5v.01"
+                    />
+                  </svg>
+                </button>
                 <button class="button primary">Send</button>
+              </div>
+              <div
+                id="emoji-panel"
+                class="emoji-panel"
+                role="dialog"
+                aria-label="Choose an emoji"
+                hidden
+              >
+                <input
+                  type="search"
+                  aria-label="Search emoji"
+                  placeholder="Search emoji"
+                  autocomplete="off"
+                />
+                <div class="emoji-grid" role="group" aria-label="Emoji"></div>
+                <p class="emoji-none hint" role="status"></p>
               </div>
               <p id="composer-hint" class="hint desktop-only">
                 Enter sends · Shift+Enter adds a line · Markdown works

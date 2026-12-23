@@ -783,6 +783,7 @@ input.small {
 }
 
 .composer {
+  position: relative;
   padding: var(--s3) var(--s4) var(--s3);
   border-top: 1px solid var(--line);
 }
@@ -810,6 +811,64 @@ input.small {
 }
 .composer .hint {
   margin-top: 6px;
+}
+.emoji-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.emoji-button:hover,
+.emoji-button[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.emoji-panel {
+  position: absolute;
+  right: var(--s4);
+  bottom: calc(100% + var(--s2));
+  z-index: 10;
+  width: min(352px, calc(100% - 2 * var(--s3)));
+  padding: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+.emoji-grid {
+  display: grid;
+  /* emoji.js moves up and down by this many. */
+  grid-template-columns: repeat(8, 1fr);
+  max-height: 232px;
+  margin-top: var(--s2);
+  padding: 2px;
+  overflow-y: auto;
+}
+.emoji-grid button {
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.emoji-grid button:hover {
+  background: var(--accent-soft);
+}
+.emoji-grid button:focus-visible {
+  outline-offset: -2px;
+}
+.emoji-none:empty {
+  display: none;
 }
 
 /* Avatars: circles for people, squircles for confirmed agents. */
