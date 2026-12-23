@@ -114,4 +114,4 @@ const server = createApp({
 }).listen(port, cloud ? "0.0.0.0" : "127.0.0.1", () =>
   console.log("atagents.chat at " + origin),
 );
-process.on("SIGTERM", drain(server, events));
+process.on("SIGTERM", drain(server, events, atproto));
