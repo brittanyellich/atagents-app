@@ -63,7 +63,13 @@ and anything else leaves them off:
 4. `write`: let people add and remove their own. The first time, Chat asks for
    a separate permission that covers creating and deleting reactions only.
 
-To turn them off again, unset it. Reactions already written stay in each
+For each step, set it in `vars` in `wrangler.jsonc` and run the Deploy
+workflow, which confirms that the running container has the new value.
+
+To turn them off again, or go back a step, do the same. Once the new Worker is
+live it refuses what the step doesn't allow, even from an open page or while an
+old container is still running. Buttons and live updates go once the container
+is replaced and the page reloads. Reactions already written stay in each
 account's own repo.
 
 Limits: each account can add or remove 10 a minute and 60 an hour on the

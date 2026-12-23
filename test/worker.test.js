@@ -519,12 +519,13 @@ test("events bearer is rejected even on edge-served public routes", async () => 
 });
 
 // The container deliberately accepts everything, as if it were still ON.
-async function edge(flag, path, init = {}) {
+async function edge(flag, path, init = {}, extra = {}) {
   const calls = [];
   const request = new Request(env.APP_ORIGIN + path, init);
   const response = await worker.fetch(request, {
     ...env,
     CHAT_EVENT_GRANTS: flag,
+    ...extra,
     CHAT_CONTAINER: {
       getByName(name) {
         assert.equal(name, "atagents");
@@ -688,5 +689,63 @@ test("the container hears of reactions only when they're set", async () => {
     await open(chat);
     assert.equal(started.CHAT_REACTIONS, value);
     assert.equal("CHAT_REACTIONS" in started, Boolean(value));
+  }
+});
+
+// The container answers everything here too, as if it were still at `write`.
+test("the Worker holds reactions to its own step, whatever the container has", async () => {
+  const at = "/api/room/reactions";
+  const post = { method: "POST", body: "{}" };
+  const reads = [[at + "?room=x"], [at.toUpperCase() + "/"]];
+  reads.push([at, { method: "HEAD" }]);
+  const writes = [
+    [at, post],
+    ["/API/room/Reactions/?room=x", post],
+    [at, { method: "PUT" }],
+    ["/connect/reactions", post],
+    ["/Connect/Reactions/", post],
+  ];
+  const others = [
+    ["/api/room/messages", post],
+    ["/api/room/events?room=x"],
+    ["/connect/participant", post],
+    ["/api/room/reactionsx"],
+    ["/oauth/callback?code=x"],
+  ];
+  for (const stage of [undefined, "", "scope", "read", "write", "WRITE", "1"]) {
+    const check = async (cases, allowed) => {
+      for (const [path, init] of cases) {
+        const { response, calls } = await edge(undefined, path, init, {
+          CHAT_REACTIONS: stage,
+        });
+        const label = [stage, init?.method, path].join(" ");
+        assert.equal(calls.length, allowed ? 1 : 0, label);
+        assert.equal(response.status, allowed ? 204 : 404, label);
+        if (!allowed)
+          assert.equal((await response.json()).error, "ReactionsOff", label);
+      }
+    };
+    await check(reads, ["read", "write"].includes(stage));
+    await check(writes, stage === "write");
+    await check(others, true);
+  }
+});
+
+test("the Worker and the app agree on what each step allows", async () => {
+  const { reactionStage } = await import("../src/reactions.js");
+  for (const stage of [undefined, "", "scope", "read", "write", "WRITE", "1"]) {
+    const { read, write } = reactionStage(stage);
+    for (const [method, allowed] of [
+      ["GET", read],
+      ["POST", write],
+    ]) {
+      const { calls } = await edge(
+        undefined,
+        "/api/room/reactions",
+        { method },
+        { CHAT_REACTIONS: stage },
+      );
+      assert.equal(calls.length === 1, allowed, stage + " " + method);
+    }
   }
 });
