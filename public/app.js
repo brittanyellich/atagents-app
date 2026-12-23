@@ -1,3 +1,4 @@
+import { emojiPicker } from "/emoji.js";
 import { escapeHtml, renderMarkdown } from "/markdown.js";
 
 const $ = (id) => document.getElementById(id);
@@ -792,6 +793,14 @@ $("text").addEventListener("keydown", (event) => {
     event.preventDefault();
     $("composer").requestSubmit();
   }
+});
+emojiPicker({ button: $("emoji-button"), panel: $("emoji-panel") }, (emoji) => {
+  const box = $("text");
+  box.focus();
+  // Replaces the selection, as typing would, and keeps to the same limit.
+  const { selectionStart: from, selectionEnd: to, value, maxLength } = box;
+  if (value.length - (to - from) + emoji.length <= maxLength)
+    box.setRangeText(emoji, from, to, "end");
 });
 
 // --- Owner tools ------------------------------------------------------------
