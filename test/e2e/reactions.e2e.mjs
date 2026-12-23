@@ -280,6 +280,60 @@ test("on a phone the controls are big enough and nothing scrolls sideways", asyn
   await phone.context().close();
 });
 
+test("your own reaction coming back live doesn't rebuild its button", async () => {
+  await open(bobPage);
+  await item(bobPage, "Ship today").locator(".react-add").click();
+  await bobPage
+    .getByRole("dialog", { name: "Choose an emoji" })
+    .getByRole("button", { name: "rocket" })
+    .click();
+  const added = item(bobPage, "Ship today").locator('[data-reaction="🚀"]');
+  await added.waitFor();
+  const button = await added.elementHandle();
+  // Later than the reaction, so once this shows, that has been handled too.
+  await rooms.send(alice, room, { messageId: "later", text: "Later on" });
+  await item(bobPage, "Later on").waitFor();
+  assert.ok(await button.evaluate((el) => el.isConnected));
+});
+
+test("a name that loads late still replaces the account's address", async () => {
+  await open(alicePage);
+  const carol = pds.addAccount("carol.test");
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await alicePage.route("**/api/accounts?**", async (route) => {
+    if (route.request().url().includes(encodeURIComponent(carol))) await held;
+    await route.continue();
+  });
+  await pds.spaces.putMembers({ did: alice }, room, [{ did: carol }]);
+  const { cid } = await rooms
+    .history(alice, room)
+    .then(({ messages }) =>
+      messages.find(({ messageId }) => messageId === "m2"),
+    );
+  const { rkey, record } = reactionRecord(room, {
+    author: alice,
+    messageId: "m2",
+    cid,
+    emoji: "👀",
+  });
+  await pds.spaces.createRecord({ did: carol }, room, REACTION, rkey, record);
+  // The fake server only tells the room about writes made through Chat.
+  await rooms.send(bob, room, { messageId: "nudge", text: "Look up" });
+  const eyes = item(alicePage, "Second").locator('[data-reaction="👀"]');
+  await eyes.waitFor();
+  assert.equal(await eyes.getAttribute("title"), carol);
+  await item(alicePage, "Second")
+    .getByRole("button", { name: "Who reacted" })
+    .click();
+  const list = item(alicePage, "Second").locator(".reaction-list");
+  await list.getByText(carol).waitFor();
+  release();
+  await list.getByText("@carol.test").waitFor();
+  assert.equal(await eyes.getAttribute("title"), "@carol.test");
+  await alicePage.unroute("**/api/accounts?**");
+});
+
 test("a cursor too old reloads the room once, keeps unsent text, and never loops", async () => {
   const histories = [];
   bobPage.on("request", (request) => {

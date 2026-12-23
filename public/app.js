@@ -516,14 +516,25 @@ function reactButton(li) {
   return button;
 }
 
+const drawn = new WeakMap(); // reactions element -> what it shows
+
 function drawReactions(li) {
   const box = li.querySelector(":scope > .reactions");
   if (!box) return;
+  const groups = current.reactions.on(target(li));
+  const open = li.dataset.who === "open";
+  // Your own reaction also comes back live. Replacing a button with the same
+  // one could lose a tap, so only draw what looks different.
+  const shows = JSON.stringify([
+    open,
+    groups.map(({ emoji, by }) => [emoji, by, by.map(nameOf)]),
+  ]);
+  if (drawn.get(box) === shows) return;
+  drawn.set(box, shows);
   // Redrawing must not lose the keyboard's place.
   const focused = box.contains(document.activeElement)
     ? document.activeElement.dataset.reaction
     : undefined;
-  const groups = current.reactions.on(target(li));
   box.replaceChildren(
     ...groups.map(({ emoji, by }) => {
       const mine = by.includes(me.did);
@@ -548,7 +559,6 @@ function drawReactions(li) {
     }),
   );
   if (groups.length) {
-    const open = li.dataset.who === "open";
     const who = document.createElement("button");
     who.type = "button";
     who.className = "reaction-who";
