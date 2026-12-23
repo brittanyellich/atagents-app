@@ -90,6 +90,15 @@ export function fakePds(origin) {
     });
     return { cid: record.cid };
   }
+  function remove(s, did, collection, rkey) {
+    const r = repo(s, did);
+    const key = collection + "/" + rkey;
+    const prev = r.records.get(key)?.cid;
+    if (!prev) return {};
+    r.records.delete(key);
+    r.ops.push({ collection, rkey, cid: null, prev, rev: nextRev() });
+    return {};
+  }
   const owner = (session, uri) => {
     const s = space(uri);
     if (s.authority !== session.did) throw new SpaceError(403, "NotAuthorized");
@@ -117,6 +126,16 @@ export function fakePds(origin) {
       return write(space(uri), session.did, collection, rkey, record, {
         create: true,
       });
+    },
+    async deleteRecord(session, uri, collection, rkey) {
+      return remove(space(uri), session.did, collection, rkey);
+    },
+    async getRecord(credential, did, collection, rkey) {
+      const record = repo(space(credential.space), did).records.get(
+        collection + "/" + rkey,
+      );
+      if (!record) throw new SpaceError(404, "RecordNotFound");
+      return record;
     },
     async getOwnRecord(session, uri, collection, rkey) {
       const record = repo(space(uri), session.did).records.get(
@@ -183,16 +202,25 @@ export function fakePds(origin) {
       const all = [...repo(space(credential.space), did).records]
         .filter(([key]) => key.startsWith(collection + "/"))
         .map(([, r]) => r)
-        .sort((a, b) => a.rkey.localeCompare(b.rkey));
+        .sort((a, b) => (a.rkey < b.rkey ? -1 : 1));
       const from = cursor ? all.findIndex((r) => r.rkey > cursor) : 0;
       const records = from < 0 ? [] : all.slice(from, from + limit);
       return { records, cursor: records.at(-1)?.rkey };
     },
     async listRepoOps(credential, did, { since, cursor } = {}) {
+      // More changed than one catch-up may read.
+      if (space(credential.space).flooded && since)
+        return { ops: Array(6000).fill({ rev: since }), cursor: "more" };
       if (cursor) return { ops: [] };
-      const ops = repo(space(credential.space), did).ops.filter(
-        (op) => !since || op.rev > since,
-      );
+      const r = repo(space(credential.space), did);
+      // As a real PDS: no value once the record has changed since.
+      const ops = r.ops
+        .filter((op) => !since || op.rev > since)
+        .map(({ value, ...op }) =>
+          op.cid && r.records.get(op.collection + "/" + op.rkey)?.cid === op.cid
+            ? { ...op, value }
+            : op,
+        );
       return { ops, cursor: ops.at(-1)?.rev };
     },
   };
@@ -207,5 +235,5 @@ export function fakePds(origin) {
   );
 
   const grant = (purpose, did) => sessions.get(purpose + "|" + did);
-  return { atproto, spaces: fakeSpaces, router, addAccount, grant };
+  return { atproto, spaces: fakeSpaces, router, addAccount, grant, space };
 }

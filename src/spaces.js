@@ -228,6 +228,14 @@ export function createSpaces({
         rkey,
         record,
       }),
+    // Succeeds when the record is already gone.
+    deleteRecord: (session, space, collection, rkey) =>
+      call(session, "POST", "com.atproto.space.deleteRecord", null, {
+        space,
+        repo: session.did,
+        collection,
+        rkey,
+      }),
     getOwnRecord: (session, space, collection, rkey) =>
       call(session, "GET", "com.atproto.space.getRecord", {
         space,
@@ -292,6 +300,17 @@ export function createSpaces({
           return { items: page.repos, cursor: page.cursor };
         },
         { maxPages: 10, maxItems: MAX_WRITERS },
+      );
+    },
+
+    async getRecord(credential, repo, collection, rkey) {
+      return parse(
+        await signed(credential, repo, "com.atproto.space.getRecord", {
+          space: credential.space,
+          repo,
+          collection,
+          rkey,
+        }),
       );
     },
 

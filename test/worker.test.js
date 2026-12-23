@@ -470,3 +470,21 @@ test("OFF checks the complete streamed form and preserves ordinary bytes", async
     else assert.equal(calls[0].body, chunks.join(""));
   }
 });
+
+test("the container hears of reactions only when they're set", async () => {
+  for (const value of [undefined, "read"]) {
+    const { container } = fakeContainer();
+    let started;
+    container.start = (options) => {
+      started = options.env;
+      container.running = true;
+    };
+    const chat = new ChatContainer(
+      { container, exports: { StateGateway: gateway } },
+      { ...env, ...(value && { CHAT_REACTIONS: value }) },
+    );
+    await open(chat);
+    assert.equal(started.CHAT_REACTIONS, value);
+    assert.equal("CHAT_REACTIONS" in started, Boolean(value));
+  }
+});

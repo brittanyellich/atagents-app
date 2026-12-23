@@ -22,6 +22,10 @@ export function inboxHost({
     if (item && (await authorize({ ...item })) !== true)
       throw Error("Access unavailable");
     const result = await session.call(name, args);
+    if (result?.code === "history_restart_required")
+      throw Object.assign(Error("Chat history must start again"), {
+        restart: true,
+      });
     if (result?.code || result?.room !== room) throw Error("Chat unavailable");
     return result;
   }
@@ -70,7 +74,7 @@ export function inboxHost({
         deferred = true;
       }
     }
-    return { recorded, deferred };
+    return { recorded, deferred, ...(batch.restart && { restart: true }) };
   }
   return {
     box,

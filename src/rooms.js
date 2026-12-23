@@ -1,7 +1,8 @@
 import { admitFailure, grantFailure, needsReconnect } from "./diagnostics.js";
 import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { randomBytes } from "node:crypto";
-import { MESSAGE, ROOM, SPACE_TYPE } from "./scopes.js";
+import { readReaction } from "./reaction-record.js";
+import { MESSAGE, REACTION, ROOM, SPACE_TYPE } from "./scopes.js";
 import { paginate } from "./spaces.js";
 import { MAX_TTL } from "./store.js";
 
@@ -321,7 +322,35 @@ export function createRooms({
     }
   }
 
+  // Everything written to one repo since `since`. A cursor with too much after
+  // it can never catch up, so say so instead of failing the same way forever.
+  async function operations(credential, repo, since) {
+    try {
+      return await paginate(async (cursor) => {
+        const page = await spaces.listRepoOps(credential, repo, {
+          since,
+          cursor,
+        });
+        return { items: page.ops, cursor: page.cursor };
+      });
+    } catch (error) {
+      if (["TooManyItems", "TooManyPages"].includes(error?.error))
+        throw new RoomError(
+          "StartAgain",
+          "Too much changed to catch up. Load the room's history again.",
+          { cause: error },
+        );
+      throw error;
+    }
+  }
+
   return {
+    // For reactions.js: a fresh membership check, and what it lets the actor
+    // read. The participant session itself stays here.
+    async enter(actor, roomUri, options) {
+      const { room, credential } = await admit(actor, roomUri, options);
+      return { room, credential, repos: await writers(credential) };
+    },
     async checkEventMember(actor, room) {
       await admit(actor, room);
     },
@@ -566,11 +595,14 @@ export function createRooms({
     //  - no cursor: everything, ordered by createdAt.
     //  - cursor: "" reads everything and returns resumeCursor; passing
     //    resumeCursor back returns only messages committed since.
+    //    If too much was, the error is StartAgain.
     //  - pageCursor: "" starts a bounded scan; nextCursor continues it.
+    //  - reactions: with a resumeCursor, also return reactions added and
+    //    removed since. Only the website's stream asks; agents never see them.
     async history(
       actor,
       roomUri,
-      { cursor, pageCursor, identifiersOnly } = {},
+      { cursor, pageCursor, identifiersOnly, reactions } = {},
     ) {
       const { room, credential } = await admit(actor, roomUri, {
         share: true,
@@ -605,6 +637,7 @@ export function createRooms({
         if (typeof cursor === "string" && cursor) {
           const { revs } = decode(cursor, room.uri);
           const messages = [];
+          const changes = new Map(); // only the last state of each reaction
           const now = {};
           for (const { repo, repoRev } of repos) {
             now[repo] = repoRev;
@@ -616,21 +649,27 @@ export function createRooms({
             )
               continue;
             if (revs[repo] === repoRev) continue;
-            const ops = await paginate(async (opsCursor) => {
-              const page = await spaces.listRepoOps(credential, repo, {
-                since: revs[repo],
-                cursor: opsCursor,
-              });
-              return { items: page.ops, cursor: page.cursor };
-            });
-            for (const op of ops)
-              if (op.collection === MESSAGE && op.value && !op.prev)
+            const ops = await operations(credential, repo, revs[repo]);
+            for (const op of ops) {
+              // Gone, replaced by a later operation, or not to be trusted:
+              // all "removed" unless a later one says otherwise.
+              if (reactions && op.collection === REACTION) {
+                changes.set(
+                  repo + "/" + op.rkey,
+                  readReaction(room.uri, repo, op) ?? {
+                    by: repo,
+                    key: op.rkey,
+                    removed: true,
+                  },
+                );
+              } else if (op.collection === MESSAGE && op.value && !op.prev)
                 messages.push({
                   ...(identifiersOnly
                     ? { authorDid: repo, messageId: op.rkey, cid: op.cid }
                     : message(repo, op)),
                   committedRev: op.rev,
                 });
+            }
           }
           messages.sort(
             (a, b) =>
@@ -639,6 +678,7 @@ export function createRooms({
           return {
             room: room.uri,
             messages: messages.map(({ committedRev, ...m }) => m),
+            ...(changes.size && { reactions: [...changes.values()] }),
             historyStatus: messages.length ? "messages" : "caught_up",
             resumeCursor: encode({ v: 1, space: room.uri, revs: now }),
           };

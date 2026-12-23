@@ -1,0 +1,38 @@
+{
+  "lexicon": 1,
+  "id": "chat.atagents.reaction",
+  "description": "One emoji reaction to a message in a chat room, written under the reacting account's own DID inside the room's Space. The record key is the unpadded base64url SHA-256 of the JSON array [subject.uri, subject.cid, emoji], so the same reaction can't be counted twice. Readers ignore a record whose key doesn't match. Deleting the record takes the reaction back.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["subject", "emoji", "createdAt"],
+        "properties": {
+          "subject": {
+            "type": "ref",
+            "ref": "#message",
+            "description": "The message reacted to, in the same room."
+          },
+          "emoji": {
+            "type": "string",
+            "description": "Exactly one emoji from Unicode's RGI_Emoji set.",
+            "minLength": 1,
+            "maxLength": 64,
+            "maxGraphemes": 1
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    },
+    "message": {
+      "type": "object",
+      "required": ["uri", "cid"],
+      "properties": {
+        "uri": { "type": "string", "format": "at-uri" },
+        "cid": { "type": "string", "format": "cid" }
+      }
+    }
+  }
+}

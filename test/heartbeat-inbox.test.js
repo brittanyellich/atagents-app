@@ -185,3 +185,25 @@ test("a reused source event cannot create a second request", (t) => {
     }),
   );
 });
+
+test("a cursor too old to catch up stops reading and is reported, never replayed", async (t) => {
+  const f = fixture(t);
+  f.push("one");
+  const notice = f.source.pending();
+  const cursors = [];
+  f.config.history = async ({ cursor }) => {
+    cursors.push(cursor);
+    throw Object.assign(Error("start again"), { restart: true });
+  };
+  const box = f.restart();
+  box.receiveA2A(f.env, f.msg);
+  for (let i = 0; i < 3; i++) {
+    const { ready, deferred, restart } = await box.heartbeat();
+    assert.equal(restart, true);
+    assert.equal(deferred, true);
+    // Requests from elsewhere still arrive; nothing from old history does.
+    assert.ok(ready.every((ref) => ref.source === "a2a"));
+  }
+  assert.deepEqual(cursors, ["head"], "one read, never from an empty cursor");
+  assert.equal(f.source.pending(), notice);
+});

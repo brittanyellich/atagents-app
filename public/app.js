@@ -1,5 +1,6 @@
-import { emojiPicker } from "/emoji.js";
+import { EMOJI, emojiPicker } from "/emoji.js";
 import { escapeHtml, renderMarkdown } from "/markdown.js";
+import { PER_MESSAGE, reactionModel } from "/reactions.js";
 
 const $ = (id) => document.getElementById(id);
 const GROUP_MS = 5 * 60_000;
@@ -466,7 +467,222 @@ function messageItem(message, { pending = false } = {}) {
   body.className = "body";
   body.innerHTML = renderMarkdown(message.text ?? "");
   li.append(meta, body);
+  if (message.cid) li.dataset.cid = message.cid;
+  if (current?.reactions) {
+    const reactions = document.createElement("div");
+    reactions.className = "reactions";
+    // Not read out as they change: only new messages are.
+    reactions.setAttribute("aria-live", "off");
+    li.append(reactions);
+    if (message.cid && me.reactions.canReact) li.append(reactButton(li));
+    drawReactions(li);
+  }
   return li;
+}
+
+// --- Reactions ---------------------------------------------------------------
+
+const emojiNames = new Map(EMOJI.map(({ emoji, name }) => [emoji, name]));
+const target = (li) => ({
+  author: li.dataset.author,
+  messageId: li.dataset.messageId,
+  cid: li.dataset.cid,
+});
+
+function roomNote(text = "") {
+  $("room-note").textContent = text;
+}
+
+function reactButton(li) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "emoji-button react-add";
+  button.setAttribute(
+    "aria-label",
+    "Add a reaction to the message from " + nameOf(li.dataset.author),
+  );
+  button.setAttribute("aria-haspopup", "dialog");
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-controls", "emoji-panel");
+  button.innerHTML =
+    '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a9 9 0 1 1-7-7.9M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5v.01M15 9.5v.01M19 2v6M16 5h6"/></svg>';
+  button.onclick = () => {
+    if (!me.reactions.granted) return askForReactions();
+    picker.toggle(button, (emoji) => {
+      button.focus();
+      react(li, emoji, true);
+    });
+  };
+  return button;
+}
+
+const drawn = new WeakMap(); // reactions element -> what it shows
+
+function drawReactions(li) {
+  const box = li.querySelector(":scope > .reactions");
+  if (!box) return;
+  const groups = current.reactions.on(target(li));
+  const open = li.dataset.who === "open";
+  // Your own reaction also comes back live. Replacing a button with the same
+  // one could lose a tap, so only draw what looks different.
+  const shows = JSON.stringify([
+    open,
+    groups.map(({ emoji, by }) => [emoji, by, by.map(nameOf)]),
+  ]);
+  if (drawn.get(box) === shows) return;
+  drawn.set(box, shows);
+  // Redrawing must not lose the keyboard's place.
+  const focused = box.contains(document.activeElement)
+    ? document.activeElement.dataset.reaction
+    : undefined;
+  box.replaceChildren(
+    ...groups.map(({ emoji, by }) => {
+      const mine = by.includes(me.did);
+      const chip = document.createElement(
+        me.reactions.canReact ? "button" : "span",
+      );
+      chip.className = "reaction" + (mine ? " mine" : "");
+      chip.dataset.reaction = emoji;
+      chip.title = by.map(nameOf).join(", ");
+      const label = (emojiNames.get(emoji) ?? emoji) + ", " + by.length;
+      if (me.reactions.canReact) {
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(mine));
+        chip.setAttribute("aria-label", label);
+        chip.onclick = () => react(li, emoji, !mine);
+      } else {
+        chip.setAttribute("role", "img");
+        chip.setAttribute("aria-label", label);
+      }
+      chip.append(emoji + " " + by.length);
+      return chip;
+    }),
+  );
+  if (groups.length) {
+    const who = document.createElement("button");
+    who.type = "button";
+    who.className = "reaction-who";
+    who.dataset.reaction = "who";
+    who.textContent = "Who reacted";
+    who.setAttribute("aria-expanded", String(open));
+    who.onclick = () => {
+      li.dataset.who = open ? "" : "open";
+      drawReactions(li);
+    };
+    box.append(who);
+    if (open) {
+      const list = document.createElement("ul");
+      list.className = "reaction-list";
+      list.append(
+        ...groups.map(({ emoji, by }) => {
+          const item = document.createElement("li");
+          item.textContent = emoji + " " + by.map(nameOf).join(", ");
+          return item;
+        }),
+      );
+      box.append(list);
+    }
+  }
+  if (focused)
+    (
+      [...box.querySelectorAll("button")].find(
+        (button) => button.dataset.reaction === focused,
+      ) ?? li.querySelector(".react-add")
+    )?.focus();
+}
+
+async function applyReactions(room, changes) {
+  // The first load is a snapshot that can be older than these.
+  room.reactionLog?.push(...changes);
+  const touched = room.reactions.apply(changes);
+  const draw = () => {
+    if (room !== current) return;
+    const atBottom = nearBottom();
+    for (const li of $("messages").children)
+      if (touched.has(keyOf(li.dataset.author, li.dataset.messageId)))
+        drawReactions(li);
+    if (atBottom) toBottom();
+  };
+  draw();
+  const unknown = [
+    ...new Set(changes.filter((c) => !c.removed).map((c) => c.by)),
+  ].filter((did) => !accounts.has(did));
+  if (!unknown.length) return;
+  for (let i = 0; i < unknown.length; i += 50)
+    await learn(unknown.slice(i, i + 50)).catch(() => {});
+  draw();
+}
+
+async function loadReactions(room) {
+  room.reactionLog = [];
+  try {
+    const { reactions, complete } = await api(
+      "/api/room/reactions?room=" + encodeURIComponent(room.uri),
+    );
+    if (room !== current) return;
+    const since = room.reactionLog;
+    room.reactionLog = undefined;
+    applyReactions(room, [...reactions, ...since]);
+    if (!complete) roomNote("Some reactions couldn't be loaded.");
+  } catch {
+    room.reactionLog = undefined;
+    if (room === current) roomNote("Reactions couldn't be loaded.");
+  }
+}
+
+function askForReactions() {
+  roomNote();
+  $("allow-reactions").hidden = false;
+  $("allow-reactions").querySelector("button").focus();
+}
+// Approving happens on the account's own server; come back to this room.
+$("allow-reactions").addEventListener("submit", () => {
+  if (current) sessionStorage.setItem("return-to-room", current.uri);
+});
+
+async function react(li, emoji, on) {
+  const room = current;
+  if (!me.reactions.granted) return askForReactions();
+  const { author, messageId } = target(li);
+  const yours = room.reactions
+    .on(target(li))
+    .filter(({ by }) => by.includes(me.did));
+  if (
+    on &&
+    yours.length >= PER_MESSAGE &&
+    !yours.some((group) => group.emoji === emoji)
+  )
+    return roomNote(
+      `You can add up to ${PER_MESSAGE} reactions to one message.`,
+    );
+  // One at a time for each, so a double click can't add and remove at once.
+  const id = keyOf(author, messageId) + "/" + emoji;
+  if (room.reacting.has(id)) return;
+  room.reacting.add(id);
+  roomNote();
+  try {
+    const change = await api("/api/room/reactions", {
+      room: room.uri,
+      author,
+      messageId,
+      emoji,
+      on,
+    });
+    if (room === current) await applyReactions(room, [change]);
+  } catch (error) {
+    if (room !== current) return;
+    if (error.code === "ReactionGrantRequired") {
+      me.reactions.granted = false;
+      return askForReactions();
+    }
+    if (error.code === "ReconnectRequired") showBanner("reconnect");
+    if (error.code === "RateLimited") return pause(error);
+    // TooManyReactions ends up here on purpose: only reacting has to wait,
+    // so the room isn't paused.
+    roomNote("Reaction not saved: " + error.message);
+  } finally {
+    room.reacting.delete(id);
+  }
 }
 
 // Consecutive messages from one author within a few minutes share a header.
@@ -570,7 +786,12 @@ function membersPlaceholder(text) {
   $("room-counts").textContent = "";
 }
 
-async function openRoom(uri) {
+// `restarted`: the live stream couldn't catch up, so the room is loaded again
+// from the start, once. If that isn't enough the person decides, not a loop.
+async function openRoom(uri, { restarted = false } = {}) {
+  const unsent = restarted
+    ? [...$("messages").querySelectorAll(":scope > li.pending")]
+    : [];
   if (paused && paused.uri !== uri) endPause();
   stopStream();
   showError();
@@ -582,9 +803,18 @@ async function openRoom(uri) {
   $("messages").replaceChildren();
   $("no-messages").hidden = true;
   $("new-messages").hidden = true;
+  roomNote(restarted ? "Too much had changed, so the room was reloaded." : "");
+  $("allow-reactions").hidden = true;
   $("text").placeholder = "Message # " + name;
   membersPlaceholder("Loading members…");
-  const opening = { uri, seen: new Set(), resume: undefined, unseen: 0 };
+  const opening = {
+    uri,
+    seen: new Set(),
+    resume: undefined,
+    unseen: 0,
+    restarted,
+    ...(me.reactions && { reactions: reactionModel(), reacting: new Set() }),
+  };
   current = opening;
   highlightRoom();
   try {
@@ -608,10 +838,18 @@ async function openRoom(uri) {
     current.resume = history.resumeCursor;
     await append(history.messages);
     if (current !== opening) return;
+    // Keep what was typed but never delivered, with its Retry button.
+    for (const li of unsent) {
+      const key = keyOf(li.dataset.author, li.dataset.messageId);
+      if (current.seen.has(key)) continue;
+      current.seen.add(key);
+      $("messages").append(li);
+    }
     $("no-messages").hidden = $("messages").children.length > 0;
     toBottom();
     loadRooms();
     startStream();
+    if (current.reactions) loadReactions(current);
   } catch (error) {
     // The person has moved on to another room; this answer is stale.
     if (current !== opening) return;
@@ -673,6 +911,7 @@ function startStream() {
   let queue = Promise.resolve();
   for (const type of [
     "messages",
+    "reactions",
     "ready",
     "members",
     "paused",
@@ -702,6 +941,8 @@ function startStream() {
             if (["Unavailable", "SlowClient"].includes(data.code))
               return retry();
             stopStream();
+            if (data.code === "StartAgain" && !room.restarted)
+              return openRoom(room.uri, { restarted: true });
             if (data.code === "SessionExpired") return showBanner("session");
             if (["GrantRequired", "ReconnectRequired"].includes(data.code))
               return showBanner("reconnect");
@@ -719,6 +960,8 @@ function startStream() {
           }
           if (type === "messages") await append(data.messages);
           if (!active()) return;
+          if (data.reactions && room.reactions)
+            applyReactions(room, data.reactions);
           room.resume = data.resumeCursor;
           room.retry = 0;
           clearBanner("pds");
@@ -794,14 +1037,17 @@ $("text").addEventListener("keydown", (event) => {
     $("composer").requestSubmit();
   }
 });
-emojiPicker({ button: $("emoji-button"), panel: $("emoji-panel") }, (emoji) => {
-  const box = $("text");
-  box.focus();
-  // Replaces the selection, as typing would, and keeps to the same limit.
-  const { selectionStart: from, selectionEnd: to, value, maxLength } = box;
-  if (value.length - (to - from) + emoji.length <= maxLength)
-    box.setRangeText(emoji, from, to, "end");
-});
+const picker = emojiPicker(
+  { button: $("emoji-button"), panel: $("emoji-panel") },
+  (emoji) => {
+    const box = $("text");
+    box.focus();
+    // Replaces the selection, as typing would, and keeps to the same limit.
+    const { selectionStart: from, selectionEnd: to, value, maxLength } = box;
+    if (value.length - (to - from) + emoji.length <= maxLength)
+      box.setRangeText(emoji, from, to, "end");
+  },
+);
 
 // --- Owner tools ------------------------------------------------------------
 
@@ -1088,6 +1334,10 @@ async function start() {
   setupChecklist();
   $("mcp-endpoint").value = new URL("/mcp", location.origin).href;
   await loadRooms();
+  const back = sessionStorage.getItem("return-to-room");
+  sessionStorage.removeItem("return-to-room");
+  if (back && !location.hash)
+    history.replaceState(null, "", "#room=" + encodeURIComponent(back));
   route();
 }
 

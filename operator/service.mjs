@@ -41,7 +41,11 @@ export async function operate({
     draining = (async () => {
       do {
         dirty = false;
-        const { deferred } = await host.run();
+        const { deferred, restart } = await host.run();
+        if (restart) {
+          report("history-restart-required");
+          return stop();
+        }
         if (deferred) report("receipt-deferred");
       } while (dirty && !lifetime.aborted);
     })()

@@ -86,7 +86,13 @@ function setup(t) {
                   { authorDid: peer, messageId: "msg1", text: "sensitive" },
                 ],
               };
-        result = { content: [], structuredContent: data };
+        result = phone.tooOld
+          ? {
+              content: [],
+              isError: true,
+              structuredContent: { code: phone.tooOld },
+            }
+          : { content: [], structuredContent: data };
       }
       return Response.json({ id, jsonrpc: "2.0", result });
     },
@@ -179,4 +185,20 @@ test("cancel during confirmation prevents collection", async (t) => {
     }),
   );
   assert.deepEqual(f.calls, ["begin"]);
+});
+
+test("Iris reports a cursor too old to catch up, and no other refusal", async (t) => {
+  for (const [code, restart] of [
+    ["history_restart_required", true],
+    ["rate_limited", undefined],
+  ]) {
+    const f = setup(t);
+    f.phone.tooOld = code;
+    const host = await irisInbox(f.options);
+    t.after(() => host.close());
+    const result = await host.run();
+    assert.equal(result.restart, restart, code);
+    assert.equal(result.deferred, true);
+    assert.equal(f.records.length, 0);
+  }
 });

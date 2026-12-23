@@ -131,3 +131,25 @@ test("revoking policy during session lookup prevents opening and recording", asy
   assert.deepEqual(f.calls, [["history", "initial"]]);
   assert.equal(f.records.size, 0);
 });
+
+test("the host reports that history must start again and records nothing", async (t) => {
+  const f = fixture(t);
+  let reads = 0;
+  f.config.getSession = () => ({
+    did: actor,
+    async call() {
+      reads++;
+      return { code: "history_restart_required", hint: "x" };
+    },
+  });
+  const host = f.restart();
+  host.box.receive("pending", { room, resumeCursor: "live" });
+  for (let i = 0; i < 2; i++)
+    assert.deepEqual(await host.run(), {
+      recorded: 0,
+      deferred: true,
+      restart: true,
+    });
+  assert.equal(reads, 1);
+  assert.equal(f.records.size, 0);
+});

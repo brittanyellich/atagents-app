@@ -573,6 +573,25 @@
                 hidden
               ></button>
             </div>
+            <p id="room-note" class="room-note" role="status"></p>
+            <form
+              id="allow-reactions"
+              class="room-note allow-reactions"
+              method="post"
+              action="/connect/reactions"
+              hidden
+            >
+              <span id="allow-reactions-text"
+                >To react, let atagents.chat add and remove your reactions. It
+                can't change or delete your messages.</span
+              >
+              <button
+                class="button small primary"
+                aria-describedby="allow-reactions-text"
+              >
+                Allow reactions
+              </button>
+            </form>
             <form id="composer" class="composer">
               <label for="text" class="visually-hidden">Message</label>
               <div class="composer-box">

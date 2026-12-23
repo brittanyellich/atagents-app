@@ -4,7 +4,13 @@ import { IdResolver } from "@atproto/identity";
 import { NodeOAuthClient } from "@atproto/oauth-client-node";
 import { isValidDid, isValidHandle } from "@atproto/syntax";
 import { createIdentity } from "./identity.js";
-import { CLIENT_SCOPE, missingScopes, SPACE_TYPE } from "./scopes.js";
+import {
+  CLIENT_SCOPE,
+  CLIENT_SCOPE_WITH_REACTIONS,
+  exactScopes,
+  missingScopes,
+  SPACE_TYPE,
+} from "./scopes.js";
 import {
   participantPath,
   boundStore,
@@ -27,13 +33,19 @@ const oauthFetch = createSafeFetch({
   responseMaxSize: 64 * 1024,
 });
 
-export function clientMetadata(origin, { confidential }) {
+// Grants that belong to one Space type, unlike signing in.
+const forSpaces = (purpose) =>
+  ["owner", "participant", "reactions"].includes(purpose) ||
+  purpose.startsWith("iris:");
+
+export function clientMetadata(origin, { confidential, reactions = false }) {
+  const scope = reactions ? CLIENT_SCOPE_WITH_REACTIONS : CLIENT_SCOPE;
   const callback = origin + "/oauth/callback";
   const local = origin.startsWith("http:");
   return {
     client_id: local
       ? "http://localhost?" +
-        new URLSearchParams({ redirect_uri: callback, scope: CLIENT_SCOPE })
+        new URLSearchParams({ redirect_uri: callback, scope })
       : origin + "/oauth-client-metadata.json",
     ...(local ? {} : { client_name: "atagents.chat", client_uri: origin }),
     redirect_uris: [callback],
@@ -48,7 +60,7 @@ export function clientMetadata(origin, { confidential }) {
         }
       : { token_endpoint_auth_method: "none" }),
     dpop_bound_access_tokens: true,
-    scope: CLIENT_SCOPE,
+    scope,
   };
 }
 
@@ -149,6 +161,7 @@ export function createAtproto(
     store = (_name, ttl) => expiringStore(ttl),
     localPds,
     sessionKey = randomBytes(32),
+    reactions = false,
   } = {},
 ) {
   const local = localPds && localIdentity(localPds);
@@ -158,7 +171,10 @@ export function createAtproto(
     sessionKey,
   );
   const locks = new Map();
-  const metadata = clientMetadata(origin, { confidential: Boolean(key) });
+  const metadata = clientMetadata(origin, {
+    confidential: Boolean(key),
+    reactions,
+  });
   const clients = new Map();
 
   // The OAuth client keys sessions by DID, so each purpose (sign-in, owner
@@ -169,12 +185,9 @@ export function createAtproto(
     if (!cache.has(purpose)) {
       // A grant for the old Space type cannot authorize a roomSpace. Keep
       // ordinary sign-in sessions intact and request fresh room consent.
-      const prefix =
-        purpose === "owner" ||
-        purpose === "participant" ||
-        purpose.startsWith("iris:")
-          ? purpose + "|" + SPACE_TYPE + "|"
-          : purpose + "|";
+      const prefix = forSpaces(purpose)
+        ? purpose + "|" + SPACE_TYPE + "|"
+        : purpose + "|";
       const transport = local ? fetch : oauthFetch;
       cache.set(
         purpose,
@@ -240,9 +253,7 @@ export function createAtproto(
       const requested = saved && JSON.parse(saved.appState);
       if (
         !requested ||
-        ((["owner", "participant"].includes(requested.purpose) ||
-          requested.purpose.startsWith("iris:")) &&
-          requested.spaceType !== SPACE_TYPE) ||
+        (forSpaces(requested.purpose) && requested.spaceType !== SPACE_TYPE) ||
         !(await acceptsState(requested.appState))
       )
         throw authError("expired");
@@ -256,6 +267,15 @@ export function createAtproto(
       }
       const { scope } = await session.getTokenInfo();
       const missing = missingScopes(scope, requested.scope, session.did);
+      // The library has saved the session by now. One that can do more than
+      // react, or less, must not stay.
+      if (
+        requested.purpose === "reactions" &&
+        !exactScopes(scope, requested.scope, session.did)
+      ) {
+        await session.signOut().catch(() => {});
+        throw authError("scope", { missingCount: missing.length });
+      }
       if (missing.length)
         throw authError("scope", { missingCount: missing.length });
       return { did: session.did, purpose: requested.purpose, scope };

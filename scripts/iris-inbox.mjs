@@ -100,7 +100,10 @@ export async function irisInbox({
     )
       return refuse();
     const result = await client.callTool({ name, arguments: args });
-    if (result.isError || !(await allowed())) return refuse();
+    // The one refusal the host must tell apart: retrying can't fix it.
+    const restart =
+      result.structuredContent?.code === "history_restart_required";
+    if ((result.isError && !restart) || !(await allowed())) return refuse();
     return result.structuredContent;
   }
   try {

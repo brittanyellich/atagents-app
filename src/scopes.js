@@ -1,6 +1,7 @@
 export const SPACE_TYPE = "chat.atagents.roomSpace";
 export const ROOM = "chat.atagents.room";
 export const MESSAGE = "chat.atagents.message";
+export const REACTION = "chat.atagents.reaction";
 
 // Browser sign-in proves who the person is and nothing else.
 export const SIGN_IN = "atproto";
@@ -46,12 +47,26 @@ const PARTICIPANT_SPACE = [
 ];
 export const PARTICIPANT = [SIGN_IN, ...PARTICIPANT_SPACE].join(" ");
 
-// Every scope either grant may request, declared exactly as requested.
+// Reactions: add and take back emoji reactions, nothing else. A grant of its
+// own, because the website and every MCP connection of an account share the
+// participant grant.
+const REACTIONS_SPACE = space([
+  ["authority", "*"],
+  ["collection", REACTION],
+  ["action", "create"],
+  ["action", "delete"],
+]);
+export const REACTIONS = [SIGN_IN, REACTIONS_SPACE].join(" ");
+
+// Every scope the grants above may request, declared exactly as requested.
 export const CLIENT_SCOPE = [
   SIGN_IN,
   OWNER_SETUP.split(" ")[1],
   ...PARTICIPANT_SPACE,
 ].join(" ");
+export const CLIENT_SCOPE_WITH_REACTIONS = [CLIENT_SCOPE, REACTIONS_SPACE].join(
+  " ",
+);
 
 // Issuers normalize what they grant: vlPDS returns `authority=self` as the
 // account's DID and reorders parameter values, and an issuer may echo a space
@@ -88,3 +103,9 @@ export function missingScopes(granted, required, did) {
     .split(" ")
     .filter((scope) => !have.has(canonical(scope, did)));
 }
+
+// Neither missing nor extra: for a grant that must never do more.
+export const exactScopes = (granted, required, did) =>
+  typeof granted === "string" &&
+  !missingScopes(granted, required, did).length &&
+  !missingScopes(required, granted, did).length;
