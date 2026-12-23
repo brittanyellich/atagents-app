@@ -60,6 +60,9 @@ deploying if the token, account ID or signing key is missing.
 including the signing key. The change alone can take 5 minutes or more to
 reach people, and nothing confirms that it did.
 
+Settings that aren't secret belong in `vars` in `wrangler.jsonc`. A deploy
+deletes any that were only set in the Cloudflare dashboard. It keeps secrets.
+
 ### Replacing the container
 
 Cloudflare doesn't stop a running container when a new version is deployed. The

@@ -503,6 +503,15 @@ async function blockedGrant(request, url) {
   }
 }
 
+// The same for reactions, so turning them off or back to `read` holds even
+// while an old container is still running. Stages are in src/reactions.js.
+function blockedReaction(request, url, stage) {
+  if (stage === "write") return false;
+  if (/^\/connect\/reactions\/?$/i.test(url.pathname)) return true;
+  if (!/^\/api\/room\/reactions\/?$/i.test(url.pathname)) return false;
+  return stage !== "read" || !["GET", "HEAD"].includes(request.method);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -527,6 +536,11 @@ export default {
         return new Response(null, { status: 403 });
       }
     }
+    if (blockedReaction(request, url, env.CHAT_REACTIONS))
+      return Response.json(
+        { error: "ReactionsOff", message: "Reactions are turned off." },
+        { status: 404, headers: { "Cache-Control": "no-store" } },
+      );
     if (
       url.pathname === "/.well-known/security.txt" ||
       url.pathname === "/security.txt"
