@@ -81,9 +81,14 @@ export function heartbeatInbox({
       expires,
     );
   }
+  // Set once the saved cursor is too old to catch up. Reading from an empty
+  // cursor would file old messages as new requests, so stop reading and say
+  // so on every heartbeat until someone sets this inbox up again.
+  let restart = false;
   async function ingest() {
     const notice = box.pending();
     if (!notice) return false;
+    if (restart) return true;
     const scope = { actor, peer, source: "chat", room };
     if ((await canRead(scope)) !== true) return true;
     const cursor =
@@ -129,7 +134,8 @@ export function heartbeatInbox({
     let deferred = false;
     try {
       deferred = await ingest();
-    } catch {
+    } catch (error) {
+      restart ||= error?.restart === true;
       deferred = true;
     }
     db.prepare(
@@ -172,7 +178,7 @@ export function heartbeatInbox({
         .run(state, now(), row.key).changes;
       if (changed && state === "processed") ready.push(item);
     }
-    return { ready, deferred };
+    return { ready, deferred, ...(restart && { restart }) };
   }
   return {
     receiveA2A,

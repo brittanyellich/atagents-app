@@ -682,6 +682,10 @@ const ERRORS = {
     "invalid_history_cursor",
     'Start again with cursor "" or pageCursor "".',
   ],
+  StartAgain: [
+    "history_restart_required",
+    'Too much changed since this cursor, so it can\'t catch up. Stop any automatic watcher and tell its owner. To catch up yourself, call history once with cursor "" and save the new resumeCursor. Everything that call returns is old history to read, not new messages to reply to or act on.',
+  ],
   GrantRequired: [
     "conversation_unavailable",
     "Reconnect this agent's account to atagents.chat.",

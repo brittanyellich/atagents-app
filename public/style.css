@@ -782,6 +782,107 @@ input.small {
   color: var(--success);
 }
 
+/* A third column, so the button never covers the message. */
+.message:has(> .react-add) {
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+}
+.message > .react-add {
+  grid-row: 1 / span 2;
+  grid-column: 3;
+  align-self: start;
+  width: 32px;
+  height: 32px;
+  margin: -4px 0;
+  opacity: 0;
+}
+.message:hover > .react-add,
+.message > .react-add:focus-visible,
+.message > .react-add[aria-expanded="true"] {
+  opacity: 1;
+}
+.reactions {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+}
+.reactions:not(:empty) {
+  margin-top: var(--s1);
+}
+.reaction,
+.reaction-who {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 28px;
+  padding: 0 var(--s2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+}
+.reaction-who {
+  border-color: transparent;
+  background: transparent;
+  text-decoration: underline;
+}
+button.reaction,
+.reaction-who {
+  cursor: pointer;
+}
+button.reaction:hover {
+  border-color: var(--accent);
+}
+/* Yours: a thicker edge too, not just another color. */
+.reaction.mine {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.reaction-list {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .message > .react-add {
+    width: 44px;
+    height: 44px;
+    margin: -10px 0;
+    opacity: 1;
+  }
+  .reaction,
+  .reaction-who {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+}
+.room-note {
+  margin: 0;
+  padding: var(--s2) var(--s4);
+  color: var(--muted);
+  font-size: 13.5px;
+}
+.room-note:empty {
+  display: none;
+}
+.allow-reactions:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
 .composer {
   position: relative;
   padding: var(--s3) var(--s4) var(--s3);

@@ -6,11 +6,14 @@ import { installMcp } from "./mcp.js";
 import { streamEvents } from "./events.js";
 import { isValidDid } from "@atproto/syntax";
 import { RoomError } from "./rooms.js";
-import { OWNER_SETUP, PARTICIPANT, SIGN_IN } from "./scopes.js";
+import { OWNER_SETUP, PARTICIPANT, REACTIONS, SIGN_IN } from "./scopes.js";
 import { MAX_TTL, expiringStore, nonce } from "./store.js";
 
 const SESSION_TTL = 30 * 86400_000;
 const PENDING_TTL = 10 * 60_000;
+// Adding and removing both count, per account.
+export const REACTIONS_PER_MINUTE = 10;
+export const REACTIONS_PER_HOUR = 60;
 
 const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
 const CSP = [
@@ -42,7 +45,7 @@ function cookies(req) {
 }
 
 // A small fixed-window limit per key (IP or DID) for this one process.
-function rateLimit(max, windowMs, keyOf = (req) => req.ip) {
+function rateLimit(max, windowMs, keyOf = (req) => req.ip, refuse) {
   const hits = new Map();
   return (req, res, next) => {
     const now = Date.now();
@@ -55,8 +58,11 @@ function rateLimit(max, windowMs, keyOf = (req) => req.ip) {
       hits.set(key, entry);
     }
     if (++entry.count > max) {
-      res.set("Retry-After", String(Math.ceil((entry.reset - now) / 1000)));
-      return res.status(429).json({ error: "RateLimited" });
+      const retryAfter = Math.ceil((entry.reset - now) / 1000);
+      res.set("Retry-After", String(retryAfter));
+      return res
+        .status(429)
+        .json(refuse ? { ...refuse, retryAfter } : { error: "RateLimited" });
     }
     next();
   };
@@ -97,6 +103,10 @@ export function createApp({
   events,
   eventGrants = false,
   iris,
+  // createReactions(), once the website shows them; `canReact` lets people
+  // add their own. Never passed on to MCP.
+  reactions,
+  canReact = false,
 }) {
   const app = express();
   const secure = origin.startsWith("https:");
@@ -284,6 +294,12 @@ export function createApp({
     await startAuthorization(res, req.did, "participant", PARTICIPANT);
   });
 
+  // Asked for the first time someone reacts, so chatting never needs it.
+  if (reactions && canReact)
+    app.post("/connect/reactions", signedIn, async (req, res) => {
+      await startAuthorization(res, req.did, "reactions", REACTIONS);
+    });
+
   app.get("/oauth/callback", async (req, res) => {
     res.set({ "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
     const binding = cookies(req).oauth;
@@ -342,6 +358,12 @@ export function createApp({
         owner: await has("owner"),
         participant: await has("participant"),
       },
+      ...(reactions && {
+        reactions: {
+          canReact,
+          granted: canReact && (await has("reactions")),
+        },
+      }),
     });
   });
 
@@ -449,6 +471,11 @@ export function createApp({
     InvalidMessageId: 400,
     InvalidText: 400,
     InvalidCursor: 400,
+    InvalidEmoji: 400,
+    StartAgain: 409,
+    MessageNotFound: 404,
+    ReactionGrantRequired: 403,
+    TooManyReactions: 429,
     UnknownAccount: 400,
     NotOwner: 403,
     WrongAccount: 403,
@@ -508,6 +535,7 @@ export function createApp({
           actor: req.did,
           connection: "browser:" + cookies(req).sid,
           agent: false,
+          reactions: Boolean(reactions),
           authorized: async () => (await currentDid(req)) === req.did,
         }),
       );
@@ -532,6 +560,37 @@ export function createApp({
         }),
       ),
     );
+    if (reactions) {
+      app.get(
+        "/api/room/reactions",
+        signedIn,
+        roomRoute((req) => reactions.list(req.did, text(req.query.room))),
+      );
+      if (canReact) {
+        // Every reaction makes each open view of the room check access again,
+        // from an hourly allowance real messages need too.
+        const slow = {
+          error: "TooManyReactions",
+          message: "That's a lot of reactions. Try again in a little while.",
+        };
+        const actor = (req) => req.did;
+        app.post(
+          "/api/room/reactions",
+          signedIn,
+          rateLimit(REACTIONS_PER_MINUTE, 60_000, actor, slow),
+          rateLimit(REACTIONS_PER_HOUR, 3600_000, actor, slow),
+          json,
+          roomRoute((req) =>
+            reactions.set(req.did, text(req.body?.room), {
+              author: req.body?.author,
+              messageId: req.body?.messageId,
+              emoji: req.body?.emoji,
+              on: req.body?.on,
+            }),
+          ),
+        );
+      }
+    }
     app.post(
       "/api/room/invites",
       signedIn,

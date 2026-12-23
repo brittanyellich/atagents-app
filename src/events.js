@@ -21,6 +21,9 @@ const TOKEN_PREFIX = "v1.";
 
 const STOPS = {
   InvalidCursor: "paused",
+  // Reading again from this cursor can only fail again. Never restart from
+  // an empty one here: that would replay old messages as new.
+  StartAgain: "paused",
   NotMember: "access-lost",
   GrantRequired: "paused",
   ReconnectRequired: "paused",
@@ -155,6 +158,7 @@ export function createEvents({
           page = await (sub.pilotRooms ?? rooms).history(sub.actor, sub.room, {
             cursor: sub.cursor ?? "",
             ...(sub.identifiersOnly && { identifiersOnly: true }),
+            ...(sub.reactions && { reactions: true }),
           });
         } catch (error) {
           if (sub.identifiersOnly)
@@ -228,11 +232,20 @@ export function createEvents({
           : sub.agent && !sub.all
             ? others.filter((m) => mentions(sub, m.text))
             : page.messages;
-        if (shown.length)
+        // Every event that carries something also moves the cursor on. One
+        // too big for the client's buffer ends the stream, and without a
+        // cursor the client would come back for the same event forever.
+        const reactions = sub.reactions ? (page.reactions ?? []) : [];
+        if (shown.length || reactions.length)
           emit(
             sub,
-            "messages",
-            { room: sub.room, messages: shown, resumeCursor: sub.cursor },
+            shown.length ? "messages" : "reactions",
+            {
+              room: sub.room,
+              ...(shown.length && { messages: shown }),
+              ...(reactions.length && { reactions }),
+              resumeCursor: sub.cursor,
+            },
             sub.cursor,
           );
         const hidden =
@@ -338,6 +351,7 @@ export function createEvents({
       authorized,
       hints,
       identifiersOnly,
+      reactions,
       flow,
       send,
       close,
@@ -360,6 +374,7 @@ export function createEvents({
         pilotRooms,
         authorized,
         hints: Boolean(agent && hints),
+        reactions: Boolean(reactions && !agent && !identifiersOnly),
         identifiersOnly,
         flow,
         members: [],
@@ -395,7 +410,15 @@ export async function streamEvents(
   events,
   req,
   res,
-  { actor, agent, connection, authorized, pilotRooms, identifiersOnly },
+  {
+    actor,
+    agent,
+    connection,
+    authorized,
+    pilotRooms,
+    identifiersOnly,
+    reactions,
+  },
 ) {
   const query = req.query ?? {};
   res.writeHead(200, {
@@ -502,6 +525,7 @@ export async function streamEvents(
       pilotRooms,
       authorized,
       hints: flag(query.hints),
+      reactions,
       identifiersOnly,
       send,
       close,

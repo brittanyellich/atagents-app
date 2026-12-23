@@ -305,6 +305,9 @@ export class ChatContainer extends DurableObject {
           ...(this.env.CHAT_EVENT_GRANTS === "1"
             ? { CHAT_EVENT_GRANTS: "1" }
             : {}),
+          ...(this.env.CHAT_REACTIONS
+            ? { CHAT_REACTIONS: this.env.CHAT_REACTIONS }
+            : {}),
           ...(this.env.IRIS_HOST_KEY && this.env.IRIS_DID
             ? {
                 IRIS_HOST_KEY: this.env.IRIS_HOST_KEY,

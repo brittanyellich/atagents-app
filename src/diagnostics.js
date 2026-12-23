@@ -58,7 +58,7 @@ const OAUTH_ERROR_NAMES = new Set([
   "TokenRevokedError",
   "TokenInvalidError",
 ]);
-const PURPOSES = new Set(["owner", "participant"]);
+const PURPOSES = new Set(["owner", "participant", "reactions"]);
 
 const CALLBACK_REASONS = new Set(["expired", "issuer", "exchange", "scope"]);
 export const ADMIT_STEPS = new Set([

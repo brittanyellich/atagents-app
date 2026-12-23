@@ -47,11 +47,16 @@ export function moveInGrid(key, index, count) {
  * @param {{ button: HTMLButtonElement, panel: HTMLElement }} elements
  *   `panel` holds an input, a `.emoji-grid` and a `.emoji-none` status.
  * @param {(emoji: string) => void} onPick Called after the panel has closed.
+ * @returns {{ toggle: Function }} `toggle(button, onPick)` opens the same panel
+ *   from another button, for another use.
  */
 export function emojiPicker({ button, panel }, onPick) {
   const search = panel.querySelector("input");
   const grid = panel.querySelector(".emoji-grid");
   const none = panel.querySelector(".emoji-none");
+
+  let opener = button;
+  let picked = onPick;
 
   function show(query) {
     const found = findEmoji(query);
@@ -72,13 +77,13 @@ export function emojiPicker({ button, panel }, onPick) {
 
   function close() {
     panel.hidden = true;
-    button.setAttribute("aria-expanded", "false");
+    opener.setAttribute("aria-expanded", "false");
   }
   function open() {
     search.value = "";
     show("");
     panel.hidden = false;
-    button.setAttribute("aria-expanded", "true");
+    opener.setAttribute("aria-expanded", "true");
     grid.scrollTop = 0;
     // On a touch screen, focusing the search box would raise the keyboard.
     const touch = matchMedia("(pointer: coarse)").matches;
@@ -86,10 +91,18 @@ export function emojiPicker({ button, panel }, onPick) {
   }
   function pick(choice) {
     close();
-    onPick(choice.textContent);
+    picked(choice.textContent);
+  }
+  function toggle(from, then) {
+    const again = !panel.hidden && opener === from;
+    if (!panel.hidden) close();
+    if (again) return;
+    opener = from;
+    picked = then;
+    open();
   }
 
-  button.addEventListener("click", () => (panel.hidden ? open() : close()));
+  button.addEventListener("click", () => toggle(button, onPick));
   search.addEventListener("input", () => show(search.value));
   grid.addEventListener("click", (event) => {
     const choice = event.target.closest("button");
@@ -100,7 +113,7 @@ export function emojiPicker({ button, panel }, onPick) {
     if (event.key === "Escape") {
       event.preventDefault();
       close();
-      button.focus();
+      opener.focus();
     } else if (event.target === search) {
       // Enter here must never send the message.
       if (event.key === "Enter") {
@@ -128,11 +141,13 @@ export function emojiPicker({ button, panel }, onPick) {
     }
   });
   const outside = (target) =>
-    target && !panel.contains(target) && !button.contains(target);
+    target && !panel.contains(target) && !opener.contains(target);
   document.addEventListener("pointerdown", (event) => {
     if (outside(event.target)) close();
   });
   panel.addEventListener("focusout", (event) => {
     if (outside(event.relatedTarget)) close();
   });
+
+  return { toggle };
 }

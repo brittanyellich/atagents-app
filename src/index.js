@@ -8,6 +8,7 @@ import { cloudStore, signingSecret } from "./cloud-store.js";
 import { appOrigin } from "./config.js";
 import { AVATAR_MAX_BYTES, createAgentIdentity } from "./ident.js";
 import { createAtproto } from "./oauth.js";
+import { createReactions, reactionStage } from "./reactions.js";
 import { createRooms } from "./rooms.js";
 import { createSpaces, RESPONSE_MAX_BYTES } from "./spaces.js";
 import { expiringStore } from "./store.js";
@@ -28,7 +29,10 @@ if (cloud && !signing)
   throw new Error("ATPROTO_SIGNING_JWK must be a private key.");
 const derived = (label) =>
   createHash("sha256").update(label).update(signing).digest();
+// Off unless set; see reactions.js for the order of release.
+const reacting = reactionStage(process.env.CHAT_REACTIONS);
 const atproto = createAtproto(origin, {
+  reactions: reacting.declared,
   key,
   store,
   localPds: cloud ? undefined : process.env.LOCAL_PDS,
@@ -90,6 +94,15 @@ const iris =
 createApp({
   eventGrants: process.env.CHAT_EVENT_GRANTS === "1",
   iris,
+  ...(reacting.read && {
+    reactions: createReactions({
+      grants: atproto,
+      rooms,
+      spaces,
+      changed: (room, change) => events.changed(room, change),
+    }),
+    canReact: reacting.write,
+  }),
   origin,
   atproto,
   rooms,
